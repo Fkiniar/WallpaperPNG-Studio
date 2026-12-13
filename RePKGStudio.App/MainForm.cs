@@ -1,0 +1,951 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Drawing.Drawing2D;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.Json;
+using System.Web;
+using Microsoft.Win32;
+using Microsoft.Web.WebView2.Core;
+using Microsoft.Web.WebView2.WinForms;
+using RePKGStudio.Core;
+
+namespace RePKGStudio.App;
+
+public sealed class MainForm : Form
+{
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+
+    private readonly WebView2 _webView;
+    private readonly AppSettings _settings;
+    private readonly ConcurrentDictionary<string, WallpaperItem> _itemsById = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, (byte[] Bytes, string Mime)> _thumbCache = new();
+    private (string Key, byte[] Data)? _cachedEmbeddedMedia;
+    private readonly object _mediaCacheLock = new();
+
+    private static readonly JsonSerializerOptions JsonOpts = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase
+    };
+
+    public MainForm()
+    {
+        _settings = AppSettings.Load();
+
+        Text = "WallpaperPNG Studio — 壁纸高清导图工作台";
+        Width = 1380;
+        Height = 880;
+        MinimumSize = new Size(1020, 660);
+        StartPosition = FormStartPosition.CenterScreen;
+        BackColor = Color.FromArgb(11, 13, 18);
+        ForeColor = Color.White;
+        Icon = CreateStudioIcon();
+
+        _webView = new WebView2
+        {
+            Dock = DockStyle.Fill,
+            DefaultBackgroundColor = Color.FromArgb(11, 13, 18)
+        };
+        Controls.Add(_webView);
+
+        HandleCreated += (_, _) => ApplyImmersiveDarkTitleBar();
+        Load += async (_, _) => await InitializeWebViewAsync();
+    }
+
+    private void ApplyImmersiveDarkTitleBar()
+    {
+        try
+        {
+            int useDark = 1;
+            if (DwmSetWindowAttribute(Handle, 20, ref useDark, sizeof(int)) != 0)
+            {
+                DwmSetWindowAttribute(Handle, 19, ref useDark, sizeof(int));
+            }
+        }
+        catch
+        {
+            // Older Windows build fallback
+        }
+    }
+
+    private static Icon CreateStudioIcon()
+    {
+        try
+        {
+            var asm = Assembly.GetExecutingAssembly();
+            string? icoRes = asm.GetManifestResourceNames()
+                .FirstOrDefault(n => n.EndsWith("app.ico", StringComparison.OrdinalIgnoreCase));
+            if (icoRes != null)
+            {
+                using var stream = asm.GetManifestResourceStream(icoRes)!;
+                return new Icon(stream);
+            }
+        }
+        catch
+        {
+            // Fallback to procedural icon
+        }
+
+        using var bmp = new Bitmap(64, 64);
+        using (var g = Graphics.FromImage(bmp))
+        {
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.Clear(Color.Transparent);
+
+            using var bgBrush = new LinearGradientBrush(
+                new Rectangle(4, 4, 56, 56),
+                Color.FromArgb(16, 185, 129),
+                Color.FromArgb(14, 116, 144),
+                45f);
+
+            using var path = RoundedRect(new Rectangle(4, 4, 56, 56), 14);
+            g.FillPath(bgBrush, path);
+
+            // Inner dark frame
+            using var innerPath = RoundedRect(new Rectangle(10, 10, 44, 44), 10);
+            using var innerBrush = new SolidBrush(Color.FromArgb(15, 20, 28));
+            g.FillPath(innerBrush, innerPath);
+
+            // Stylized mountain + sun wallpaper glyph
+            using var sunBrush = new SolidBrush(Color.FromArgb(52, 211, 153));
+            g.FillEllipse(sunBrush, 36, 17, 10, 10);
+
+            using var mtnBrush1 = new LinearGradientBrush(
+                new Rectangle(12, 26, 40, 26),
+                Color.FromArgb(45, 212, 191),
+                Color.FromArgb(16, 185, 129),
+                90f);
+            PointF[] mtn =
+            {
+                new(12, 48),
+                new(25, 28),
+                new(35, 39),
+                new(42, 31),
+                new(52, 48)
+            };
+            g.FillPolygon(mtnBrush1, mtn);
+        }
+
+        IntPtr hIcon = bmp.GetHicon();
+        using var temp = Icon.FromHandle(hIcon);
+        return (Icon)temp.Clone();
+    }
+
+    private static GraphicsPath RoundedRect(Rectangle bounds, int radius)
+    {
+        int d = radius * 2;
+        var path = new GraphicsPath();
+        path.AddArc(bounds.Left, bounds.Top, d, d, 180, 90);
+        path.AddArc(bounds.Right - d, bounds.Top, d, d, 270, 90);
+        path.AddArc(bounds.Right - d, bounds.Bottom - d, d, d, 0, 90);
+        path.AddArc(bounds.Left, bounds.Bottom - d, d, d, 90, 90);
+        path.CloseFigure();
+        return path;
+    }
+
+    private async Task InitializeWebViewAsync()
+    {
+        try
+        {
+            string cacheDir = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "WallpaperPNG",
+                "WebView2Cache");
+            Directory.CreateDirectory(cacheDir);
+
+            var env = await CoreWebView2Environment.CreateAsync(null, cacheDir);
+            await _webView.EnsureCoreWebView2Async(env);
+
+            var core = _webView.CoreWebView2;
+            core.Settings.AreDefaultContextMenusEnabled = false;
+            core.Settings.IsStatusBarEnabled = false;
+            core.Settings.IsZoomControlEnabled = false;
+
+            core.AddWebResourceRequestedFilter("https://app.local/*", CoreWebView2WebResourceContext.All);
+            core.WebResourceRequested += OnWebResourceRequested;
+            core.WebMessageReceived += OnWebMessageReceived;
+
+            core.Navigate("https://app.local/index.html");
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(
+                $"初始化界面引擎 (Edge WebView2) 失败：\n{ex.Message}\n\n请确认系统已启用 Microsoft Edge WebView2 Runtime。",
+                "WallpaperPNG Studio",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Error);
+        }
+    }
+
+    private void OnWebResourceRequested(object? sender, CoreWebView2WebResourceRequestedEventArgs e)
+    {
+        var uri = new Uri(e.Request.Uri);
+        string path = uri.AbsolutePath.ToLowerInvariant();
+
+        if (path == "/index.html" || path == "/")
+        {
+            byte[] htmlBytes = LoadEmbeddedUiBytes();
+            e.Response = _webView.CoreWebView2.Environment.CreateWebResourceResponse(
+                new MemoryStream(htmlBytes),
+                200,
+                "OK",
+                "Content-Type: text/html; charset=utf-8\r\nCache-Control: no-cache");
+            return;
+        }
+
+        string? rangeHeader = null;
+        try
+        {
+            if (e.Request.Headers.Contains("Range"))
+                rangeHeader = e.Request.Headers.GetHeader("Range");
+        }
+        catch
+        {
+            // Ignore header lookup issues
+        }
+
+        var deferral = e.GetDeferral();
+        Task.Run(() =>
+        {
+            try
+            {
+                var query = HttpUtility.ParseQueryString(uri.Query);
+                string id = query["id"] ?? "";
+
+                if (path == "/preview")
+                {
+                    ServePreviewFile(id, e, deferral);
+                }
+                else if (path == "/tex")
+                {
+                    string entry = query["entry"] ?? "";
+                    int maxEdge = int.TryParse(query["max"], out int m) ? m : 480;
+                    ServeTexImage(id, entry, maxEdge, e, deferral);
+                }
+                else if (path == "/video")
+                {
+                    ServeDirectVideo(id, rangeHeader, e, deferral);
+                }
+                else if (path == "/pkgvideo")
+                {
+                    string entry = query["entry"] ?? "";
+                    ServePkgEmbeddedVideo(id, entry, rangeHeader, e, deferral);
+                }
+                else if (path == "/audio")
+                {
+                    string entry = query["entry"] ?? "";
+                    ServeAudio(id, entry, rangeHeader, e, deferral);
+                }
+                else if (path == "/looseimg")
+                {
+                    int idx = int.TryParse(query["idx"], out int i) ? i : 0;
+                    ServeLooseImage(id, idx, e, deferral);
+                }
+                else
+                {
+                    RespondStatus(e, deferral, 404, "Not Found");
+                }
+            }
+            catch
+            {
+                RespondStatus(e, deferral, 500, "Error");
+            }
+        });
+    }
+
+    private void ServePreviewFile(string id, CoreWebView2WebResourceRequestedEventArgs e, CoreWebView2Deferral deferral)
+    {
+        if (!_itemsById.TryGetValue(id, out var item))
+        {
+            RespondStatus(e, deferral, 404, "Not Found");
+            return;
+        }
+
+        string? file = item.PreviewPath;
+        if ((string.IsNullOrEmpty(file) || !File.Exists(file)) && item.LooseImages.Count > 0)
+            file = item.LooseImages[0];
+
+        if (!string.IsNullOrEmpty(file) && File.Exists(file))
+        {
+            byte[] bytes = File.ReadAllBytes(file);
+            string mime = GuessImageMime(file);
+            RespondBytes(e, deferral, bytes, mime, "Cache-Control: public, max-age=3600");
+            return;
+        }
+
+        // If external .pkg/.tex dropped without preview.jpg, render first recommended texture as cover!
+        if (!string.IsNullOrEmpty(item.PkgPath) && File.Exists(item.PkgPath))
+        {
+            var inspected = WallpaperExporter.InspectWallpaper(item);
+            var mainTex = inspected.Textures.FirstOrDefault(t => !t.IsVideoTexture);
+            if (mainTex != null)
+            {
+                ServeTexImage(id, mainTex.EntryPath, 420, e, deferral);
+                return;
+            }
+        }
+
+        RespondStatus(e, deferral, 404, "No Preview");
+    }
+
+    private void ServeLooseImage(string id, int idx, CoreWebView2WebResourceRequestedEventArgs e, CoreWebView2Deferral deferral)
+    {
+        if (!_itemsById.TryGetValue(id, out var item) || idx < 0 || idx >= item.LooseImages.Count)
+        {
+            RespondStatus(e, deferral, 404, "Not Found");
+            return;
+        }
+        string file = item.LooseImages[idx];
+        if (!File.Exists(file))
+        {
+            RespondStatus(e, deferral, 404, "Not Found");
+            return;
+        }
+        byte[] bytes = File.ReadAllBytes(file);
+        RespondBytes(e, deferral, bytes, GuessImageMime(file), "Cache-Control: public, max-age=3600");
+    }
+
+    private void ServeTexImage(string id, string entryPath, int maxEdge, CoreWebView2WebResourceRequestedEventArgs e, CoreWebView2Deferral deferral)
+    {
+        if (!_itemsById.TryGetValue(id, out var item))
+        {
+            RespondStatus(e, deferral, 404, "Not Found");
+            return;
+        }
+
+        string cacheKey = $"{id}|{entryPath}|{maxEdge}";
+        if (maxEdge > 0 && maxEdge <= 720 && _thumbCache.TryGetValue(cacheKey, out var cached))
+        {
+            RespondBytes(e, deferral, cached.Bytes, cached.Mime, "Cache-Control: public, max-age=3600");
+            return;
+        }
+
+        byte[] imgBytes = WallpaperExporter.ReadTexturePreviewBytes(item, entryPath, maxEdge, out string mime);
+        if (maxEdge > 0 && maxEdge <= 720)
+        {
+            if (_thumbCache.Count > 180) _thumbCache.Clear();
+            _thumbCache[cacheKey] = (imgBytes, mime);
+        }
+
+        RespondBytes(e, deferral, imgBytes, mime, "Cache-Control: public, max-age=3600");
+    }
+
+    private void ServeDirectVideo(string id, string? rangeHeader, CoreWebView2WebResourceRequestedEventArgs e, CoreWebView2Deferral deferral)
+    {
+        if (!_itemsById.TryGetValue(id, out var item) || string.IsNullOrEmpty(item.VideoPath) || !File.Exists(item.VideoPath))
+        {
+            RespondStatus(e, deferral, 404, "Not Found");
+            return;
+        }
+
+        string mime = Path.GetExtension(item.VideoPath).ToLowerInvariant() switch
+        {
+            ".webm" => "video/webm",
+            ".mkv" => "video/x-matroska",
+            _ => "video/mp4"
+        };
+
+        ServeFileWithRange(item.VideoPath, mime, rangeHeader, e, deferral);
+    }
+
+    private void ServePkgEmbeddedVideo(string id, string entryPath, string? rangeHeader, CoreWebView2WebResourceRequestedEventArgs e, CoreWebView2Deferral deferral)
+    {
+        if (!_itemsById.TryGetValue(id, out var item))
+        {
+            RespondStatus(e, deferral, 404, "Not Found");
+            return;
+        }
+
+        string key = $"vid|{id}|{entryPath}";
+        byte[]? data = null;
+        lock (_mediaCacheLock)
+        {
+            if (_cachedEmbeddedMedia.HasValue && _cachedEmbeddedMedia.Value.Key == key)
+                data = _cachedEmbeddedMedia.Value.Data;
+        }
+
+        if (data == null)
+        {
+            data = WallpaperExporter.ReadEmbeddedVideoBytes(item, entryPath);
+            if (data != null)
+            {
+                lock (_mediaCacheLock)
+                {
+                    _cachedEmbeddedMedia = (key, data);
+                }
+            }
+        }
+
+        if (data == null)
+        {
+            RespondStatus(e, deferral, 404, "No Video");
+            return;
+        }
+
+        ServeMemoryWithRange(data, "video/mp4", rangeHeader, e, deferral);
+    }
+
+    private void ServeAudio(string id, string entryPath, string? rangeHeader, CoreWebView2WebResourceRequestedEventArgs e, CoreWebView2Deferral deferral)
+    {
+        if (!_itemsById.TryGetValue(id, out var item))
+        {
+            RespondStatus(e, deferral, 404, "Not Found");
+            return;
+        }
+
+        string mime = Path.GetExtension(entryPath).ToLowerInvariant() switch
+        {
+            ".ogg" => "audio/ogg",
+            ".wav" => "audio/wav",
+            ".flac" => "audio/flac",
+            _ => "audio/mpeg"
+        };
+
+        var loose = item.AudioFiles.FirstOrDefault(f => Path.GetFileName(f).Equals(entryPath, StringComparison.OrdinalIgnoreCase));
+        if (!string.IsNullOrEmpty(loose) && File.Exists(loose))
+        {
+            ServeFileWithRange(loose, mime, rangeHeader, e, deferral);
+            return;
+        }
+
+        if (string.IsNullOrEmpty(item.PkgPath) || !File.Exists(item.PkgPath))
+        {
+            RespondStatus(e, deferral, 404, "Not Found");
+            return;
+        }
+
+        using var fs = new FileStream(item.PkgPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+        var entries = PkgReader.ReadEntries(fs, out _);
+        var target = entries.FirstOrDefault(x => x.FullPath.Equals(entryPath, StringComparison.OrdinalIgnoreCase));
+        if (target == null)
+        {
+            RespondStatus(e, deferral, 404, "Not Found");
+            return;
+        }
+
+        byte[] bytes = PkgReader.ReadEntryBytes(fs, target);
+        ServeMemoryWithRange(bytes, mime, rangeHeader, e, deferral);
+    }
+
+    private void ServeFileWithRange(string filePath, string mime, string? rangeHeader, CoreWebView2WebResourceRequestedEventArgs e, CoreWebView2Deferral deferral)
+    {
+        var fi = new FileInfo(filePath);
+        long total = fi.Length;
+        const int maxChunk = 4 * 1024 * 1024; // 4 MB chunks for smooth scrubbing
+
+        if (!string.IsNullOrEmpty(rangeHeader) && TryParseRange(rangeHeader, total, maxChunk, out long start, out long end))
+        {
+            int len = (int)(end - start + 1);
+            byte[] slice = new byte[len];
+            using (var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                fs.Seek(start, SeekOrigin.Begin);
+                int read = 0;
+                while (read < len)
+                {
+                    int n = fs.Read(slice, read, len - read);
+                    if (n <= 0) break;
+                    read += n;
+                }
+            }
+
+            string headers = $"Content-Type: {mime}\r\nAccept-Ranges: bytes\r\nContent-Range: bytes {start}-{end}/{total}\r\nContent-Length: {len}\r\nAccess-Control-Allow-Origin: *";
+            RespondRaw(e, deferral, slice, 206, "Partial Content", headers);
+            return;
+        }
+
+        // Non-range request: stream full file directly with 200 OK
+        string fullHeaders = $"Content-Type: {mime}\r\nAccept-Ranges: bytes\r\nContent-Length: {total}\r\nAccess-Control-Allow-Origin: *";
+        if (IsDisposed) return;
+        BeginInvoke(() =>
+        {
+            try
+            {
+                var stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read);
+                e.Response = _webView.CoreWebView2.Environment.CreateWebResourceResponse(stream, 200, "OK", fullHeaders);
+            }
+            catch
+            {
+                // Ignore if closed
+            }
+            finally
+            {
+                deferral.Complete();
+            }
+        });
+    }
+
+    private void ServeMemoryWithRange(byte[] data, string mime, string? rangeHeader, CoreWebView2WebResourceRequestedEventArgs e, CoreWebView2Deferral deferral)
+    {
+        long total = data.Length;
+        const int maxChunk = 4 * 1024 * 1024;
+
+        if (!string.IsNullOrEmpty(rangeHeader) && TryParseRange(rangeHeader, total, maxChunk, out long start, out long end))
+        {
+            int len = (int)(end - start + 1);
+            byte[] slice = new byte[len];
+            Buffer.BlockCopy(data, (int)start, slice, 0, len);
+            string headers = $"Content-Type: {mime}\r\nAccept-Ranges: bytes\r\nContent-Range: bytes {start}-{end}/{total}\r\nContent-Length: {len}\r\nAccess-Control-Allow-Origin: *";
+            RespondRaw(e, deferral, slice, 206, "Partial Content", headers);
+            return;
+        }
+
+        string okHeaders = $"Content-Type: {mime}\r\nAccept-Ranges: bytes\r\nContent-Length: {total}\r\nAccess-Control-Allow-Origin: *";
+        RespondRaw(e, deferral, data, 200, "OK", okHeaders);
+    }
+
+    private static bool TryParseRange(string rangeHeader, long totalLength, int maxChunk, out long start, out long end)
+    {
+        start = 0;
+        end = totalLength - 1;
+        if (!rangeHeader.StartsWith("bytes=", StringComparison.OrdinalIgnoreCase)) return false;
+        string spec = rangeHeader[6..].Split(',')[0].Trim();
+        int dash = spec.IndexOf('-');
+        if (dash < 0) return false;
+
+        string sPart = spec[..dash];
+        string ePart = spec[(dash + 1)..];
+
+        if (!long.TryParse(sPart, out start) || start < 0 || start >= totalLength)
+            return false;
+
+        if (!string.IsNullOrEmpty(ePart) && long.TryParse(ePart, out long parsedEnd))
+            end = Math.Min(parsedEnd, totalLength - 1);
+        else
+            end = Math.Min(start + maxChunk - 1, totalLength - 1);
+
+        return end >= start;
+    }
+
+    private void RespondBytes(CoreWebView2WebResourceRequestedEventArgs e, CoreWebView2Deferral deferral, byte[] bytes, string mime, string extraHeaders)
+    {
+        string headers = $"Content-Type: {mime}\r\nContent-Length: {bytes.Length}\r\nAccess-Control-Allow-Origin: *\r\n{extraHeaders}";
+        RespondRaw(e, deferral, bytes, 200, "OK", headers);
+    }
+
+    private void RespondStatus(CoreWebView2WebResourceRequestedEventArgs e, CoreWebView2Deferral deferral, int status, string reason)
+    {
+        RespondRaw(e, deferral, Array.Empty<byte>(), status, reason, "Content-Type: text/plain");
+    }
+
+    private void RespondRaw(CoreWebView2WebResourceRequestedEventArgs e, CoreWebView2Deferral deferral, byte[] bytes, int status, string reason, string headers)
+    {
+        if (IsDisposed) return;
+        BeginInvoke(() =>
+        {
+            try
+            {
+                e.Response = _webView.CoreWebView2.Environment.CreateWebResourceResponse(
+                    new MemoryStream(bytes),
+                    status,
+                    reason,
+                    headers);
+            }
+            catch
+            {
+                // Ignore if closed mid-flight
+            }
+            finally
+            {
+                deferral.Complete();
+            }
+        });
+    }
+
+    private async void OnWebMessageReceived(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
+    {
+        // Check if Explorer files/folders were dropped via postMessageWithAdditionalObjects
+        var droppedPaths = new List<string>();
+        if (e.AdditionalObjects != null)
+        {
+            foreach (var obj in e.AdditionalObjects)
+            {
+                if (obj is CoreWebView2File file && !string.IsNullOrEmpty(file.Path))
+                    droppedPaths.Add(file.Path);
+            }
+        }
+
+        using var doc = JsonDocument.Parse(e.WebMessageAsJson);
+        var root = doc.RootElement;
+        string reqId = root.TryGetProperty("reqId", out var rProp) ? rProp.GetString() ?? "" : "";
+        string cmd = root.TryGetProperty("cmd", out var cProp) ? cProp.GetString() ?? "" : "";
+        JsonElement payload = root.TryGetProperty("payload", out var pProp) ? pProp.Clone() : default;
+
+        try
+        {
+            object? result = await HandleRpcCommandAsync(cmd, payload, droppedPaths);
+            SendRpcReply(reqId, ok: true, result, null);
+        }
+        catch (Exception ex)
+        {
+            SendRpcReply(reqId, ok: false, null, ex.Message);
+        }
+    }
+
+    private async Task<object?> HandleRpcCommandAsync(string cmd, JsonElement payload, List<string> droppedPaths)
+    {
+        switch (cmd)
+        {
+            case "init":
+            case "refreshWorkshop":
+            {
+                return await Task.Run(() =>
+                {
+                    var extraSteam = GetRegistrySteamPaths(out uint activeUser32);
+                    var scan = SteamScanner.ScanFullWorkshopState(extraSteam, _settings.CustomWorkshopDirs, activeUser32);
+
+                    var externalItems = _itemsById.Values.Where(x => x.IsExternalDrop).ToList();
+                    _itemsById.Clear();
+                    foreach (var ext in externalItems) _itemsById[ext.Id] = ext;
+                    foreach (var it in scan.Items) _itemsById[it.Id] = it;
+
+                    var merged = externalItems.Concat(scan.Items).ToList();
+                    return new
+                    {
+                        settings = _settings,
+                        workshopDirs = scan.WorkshopDirs,
+                        accounts = scan.Accounts,
+                        activeAccountId32 = scan.ActiveAccountId32,
+                        items = merged.Select(MapItemDto).ToList()
+                    };
+                });
+            }
+
+            case "inspectWallpaper":
+            {
+                string id = payload.GetProperty("id").GetString() ?? "";
+                if (!_itemsById.TryGetValue(id, out var item))
+                    throw new InvalidOperationException("未找到该壁纸条目。");
+
+                return await Task.Run(() => WallpaperExporter.InspectWallpaper(item));
+            }
+
+            case "updateSettings":
+            {
+                if (payload.TryGetProperty("filterMode", out var fm))
+                    _settings.FilterMode = fm.GetString() ?? "TopSingleMain";
+                if (payload.TryGetProperty("renameToTitle", out var rt))
+                    _settings.RenameToTitle = rt.GetBoolean();
+                if (payload.TryGetProperty("createSubfolder", out var cs))
+                    _settings.CreateSubfolder = cs.GetBoolean();
+                if (payload.TryGetProperty("alsoExportAudio", out var aa))
+                    _settings.AlsoExportAudio = aa.GetBoolean();
+                if (payload.TryGetProperty("exportVideoMp4", out var ev))
+                    _settings.ExportVideoMp4 = ev.GetBoolean();
+                if (payload.TryGetProperty("outputDirectory", out var od) && !string.IsNullOrWhiteSpace(od.GetString()))
+                    _settings.OutputDirectory = od.GetString()!;
+
+                _settings.Save();
+                return _settings;
+            }
+
+            case "pickOutputFolder":
+            {
+                using var dlg = new FolderBrowserDialog
+                {
+                    Description = "选择壁纸高清 PNG 输出目录",
+                    UseDescriptionForTitle = true,
+                    SelectedPath = Directory.Exists(_settings.OutputDirectory) ? _settings.OutputDirectory : ""
+                };
+                if (dlg.ShowDialog(this) == DialogResult.OK && !string.IsNullOrWhiteSpace(dlg.SelectedPath))
+                {
+                    _settings.OutputDirectory = dlg.SelectedPath;
+                    _settings.Save();
+                }
+                return new { outputDirectory = _settings.OutputDirectory };
+            }
+
+            case "addWorkshopFolder":
+            {
+                using var dlg = new FolderBrowserDialog
+                {
+                    Description = "选择 Wallpaper Engine 创意工坊目录 (431960) 或任意壁纸目录",
+                    UseDescriptionForTitle = true
+                };
+                if (dlg.ShowDialog(this) != DialogResult.OK || string.IsNullOrWhiteSpace(dlg.SelectedPath))
+                    return new { added = false };
+
+                if (!_settings.CustomWorkshopDirs.Contains(dlg.SelectedPath, StringComparer.OrdinalIgnoreCase))
+                {
+                    _settings.CustomWorkshopDirs.Add(dlg.SelectedPath);
+                    _settings.Save();
+                }
+                return new { added = true, path = dlg.SelectedPath };
+            }
+
+            case "importExternalDialog":
+            {
+                using var dlg = new OpenFileDialog
+                {
+                    Title = "选择要解包的 .pkg 壁纸包、.tex 贴图或 .mp4 视频文件",
+                    Filter = "Wallpaper Engine 资源 (*.pkg;*.tex;*.mp4;*.webm)|*.pkg;*.tex;*.mp4;*.webm|所有文件 (*.*)|*.*",
+                    Multiselect = true
+                };
+                if (dlg.ShowDialog(this) != DialogResult.OK || dlg.FileNames.Length == 0)
+                    return new { items = Array.Empty<object>() };
+
+                return ImportExternalPaths(dlg.FileNames);
+            }
+
+            case "dropFiles":
+            {
+                if (droppedPaths.Count == 0)
+                    return new { items = Array.Empty<object>() };
+                return ImportExternalPaths(droppedPaths);
+            }
+
+            case "exportWallpapers":
+            {
+                var ids = payload.GetProperty("ids").EnumerateArray().Select(x => x.GetString() ?? "").Where(x => x != "").ToList();
+                HashSet<string>? explicitTex = null;
+                if (payload.TryGetProperty("explicitTextures", out var et) && et.ValueKind == JsonValueKind.Array)
+                {
+                    explicitTex = et.EnumerateArray().Select(x => x.GetString() ?? "").Where(x => x != "").ToHashSet(StringComparer.OrdinalIgnoreCase);
+                }
+
+                HashSet<string>? explicitAud = null;
+                if (payload.TryGetProperty("explicitAudios", out var ea) && ea.ValueKind == JsonValueKind.Array)
+                {
+                    explicitAud = ea.EnumerateArray().Select(x => x.GetString() ?? "").Where(x => x != "").ToHashSet(StringComparer.OrdinalIgnoreCase);
+                }
+
+                var opts = _settings.ToExportOptions();
+                var results = new List<ExportItemResult>();
+
+                await Task.Run(() =>
+                {
+                    int current = 0;
+                    foreach (var id in ids)
+                    {
+                        current++;
+                        if (!_itemsById.TryGetValue(id, out var item)) continue;
+
+                        SendPushEvent("exportProgress", new
+                        {
+                            current,
+                            total = ids.Count,
+                            title = item.Title
+                        });
+
+                        var r = WallpaperExporter.ExportWallpaper(
+                            item,
+                            opts,
+                            ids.Count == 1 ? explicitTex : null,
+                            ids.Count == 1 ? explicitAud : null);
+                        results.Add(r);
+                    }
+                });
+
+                return new
+                {
+                    outputDirectory = opts.OutputDirectory,
+                    results
+                };
+            }
+
+            case "saveCapturedFrame":
+            {
+                string title = payload.GetProperty("title").GetString() ?? "Wallpaper";
+                string dataUrl = payload.GetProperty("dataUrl").GetString() ?? "";
+                string targetDir = _settings.CreateSubfolder
+                    ? Path.Combine(_settings.OutputDirectory, WallpaperExporter.SanitizeFileName(title, "VideoWallpaper"))
+                    : _settings.OutputDirectory;
+
+                string savedPath = await Task.Run(() => WallpaperExporter.SaveDataUrlPng(targetDir, title, dataUrl));
+                return new { savedPath };
+            }
+
+            case "exportVideoOriginal":
+            {
+                string id = payload.GetProperty("id").GetString() ?? "";
+                string? pkgEntry = payload.TryGetProperty("pkgEntry", out var pe) && pe.ValueKind == JsonValueKind.String ? pe.GetString() : null;
+                if (!_itemsById.TryGetValue(id, out var item))
+                    throw new InvalidOperationException("找不到该壁纸。");
+
+                string savedPath = await Task.Run(() =>
+                {
+                    Directory.CreateDirectory(_settings.OutputDirectory);
+                    string safe = WallpaperExporter.SanitizeFileName(item.Title, item.Id);
+                    if (!string.IsNullOrEmpty(pkgEntry))
+                    {
+                        byte[]? mp4 = WallpaperExporter.ReadEmbeddedVideoBytes(item, pkgEntry);
+                        if (mp4 == null) throw new InvalidOperationException("未能提取内置视频流。");
+                        string outMp4 = WallpaperExporter.GetUniqueFilePath(_settings.OutputDirectory, safe, ".mp4");
+                        File.WriteAllBytes(outMp4, mp4);
+                        return outMp4;
+                    }
+
+                    if (!string.IsNullOrEmpty(item.VideoPath) && File.Exists(item.VideoPath))
+                    {
+                        string ext = Path.GetExtension(item.VideoPath);
+                        string outVid = WallpaperExporter.GetUniqueFilePath(_settings.OutputDirectory, safe, ext);
+                        File.Copy(item.VideoPath, outVid, overwrite: false);
+                        return outVid;
+                    }
+
+                    throw new InvalidOperationException("该壁纸没有直接可导出的视频文件。");
+                });
+
+                return new { savedPath };
+            }
+
+            case "copyTexToClipboard":
+            {
+                string id = payload.GetProperty("id").GetString() ?? "";
+                string entry = payload.GetProperty("entry").GetString() ?? "";
+                if (!_itemsById.TryGetValue(id, out var item))
+                    throw new InvalidOperationException("找不到该壁纸。");
+
+                byte[] pngBytes = await Task.Run(() => WallpaperExporter.ReadTexturePreviewBytes(item, entry, maxEdge: 0, out _));
+                using var ms = new MemoryStream(pngBytes);
+                using var img = Image.FromStream(ms);
+                Clipboard.SetImage(img);
+                return new { copied = true };
+            }
+
+            case "copyDataUrlToClipboard":
+            {
+                string dataUrl = payload.GetProperty("dataUrl").GetString() ?? "";
+                int comma = dataUrl.IndexOf(',');
+                byte[] bytes = Convert.FromBase64String(comma >= 0 ? dataUrl[(comma + 1)..] : dataUrl);
+                using var ms = new MemoryStream(bytes);
+                using var img = Image.FromStream(ms);
+                Clipboard.SetImage(img);
+                return new { copied = true };
+            }
+
+            case "openFolder":
+            {
+                string path = payload.TryGetProperty("path", out var p) && !string.IsNullOrWhiteSpace(p.GetString())
+                    ? p.GetString()!
+                    : _settings.OutputDirectory;
+                Directory.CreateDirectory(path);
+                Process.Start(new ProcessStartInfo("explorer.exe", $"\"{path}\"") { UseShellExecute = true });
+                return new { opened = true };
+            }
+
+            case "revealFile":
+            {
+                string file = payload.GetProperty("path").GetString() ?? "";
+                if (File.Exists(file))
+                {
+                    Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{file}\"") { UseShellExecute = true });
+                }
+                else if (Directory.Exists(_settings.OutputDirectory))
+                {
+                    Process.Start(new ProcessStartInfo("explorer.exe", $"\"{_settings.OutputDirectory}\"") { UseShellExecute = true });
+                }
+                return new { opened = true };
+            }
+
+            default:
+                throw new NotSupportedException($"未知指令: {cmd}");
+        }
+    }
+
+    private object ImportExternalPaths(IEnumerable<string> paths)
+    {
+        var added = new List<object>();
+        foreach (var p in paths)
+        {
+            var item = SteamScanner.CreateFromDroppedPath(p);
+            if (item != null)
+            {
+                _itemsById[item.Id] = item;
+                added.Add(MapItemDto(item));
+            }
+        }
+        return new { items = added };
+    }
+
+    private static object MapItemDto(WallpaperItem x) => new
+    {
+        id = x.Id,
+        title = x.Title,
+        kind = x.Kind.ToString().ToLowerInvariant(),
+        typeRaw = x.TypeRaw,
+        folderPath = x.FolderPath,
+        hasPreview = (!string.IsNullOrEmpty(x.PreviewPath) && File.Exists(x.PreviewPath)) || x.LooseImages.Count > 0 || !string.IsNullOrEmpty(x.PkgPath),
+        isAnimatedPreview = x.PreviewPath != null && x.PreviewPath.EndsWith(".gif", StringComparison.OrdinalIgnoreCase),
+        hasPkg = !string.IsNullOrEmpty(x.PkgPath),
+        hasVideo = !string.IsNullOrEmpty(x.VideoPath),
+        looseImageCount = x.LooseImages.Count,
+        audioCount = x.AudioFiles.Count,
+        totalBytes = x.TotalBytes,
+        updatedUnixMs = x.UpdatedUnixMs,
+        tags = x.Tags,
+        subscribedBy = x.SubscribedByAccountIds,
+        isLocalProject = x.IsLocalProject,
+        isExternalDrop = x.IsExternalDrop
+    };
+
+    private static List<string> GetRegistrySteamPaths(out uint activeUser32)
+    {
+        activeUser32 = 0;
+        var list = new List<string>();
+        try
+        {
+            using var k1 = Registry.CurrentUser.OpenSubKey(@"Software\Valve\Steam");
+            if (k1?.GetValue("SteamPath") is string p1 && !string.IsNullOrWhiteSpace(p1))
+                list.Add(p1.Replace('/', '\\'));
+
+            using var kAct = Registry.CurrentUser.OpenSubKey(@"Software\Valve\Steam\ActiveProcess");
+            if (kAct?.GetValue("ActiveUser") is int au && au != 0)
+                activeUser32 = unchecked((uint)au);
+
+            using var k2 = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\WOW6432Node\Valve\Steam");
+            if (k2?.GetValue("InstallPath") is string p2 && !string.IsNullOrWhiteSpace(p2))
+                list.Add(p2.Replace('/', '\\'));
+        }
+        catch
+        {
+            // Ignore registry issues
+        }
+        return list;
+    }
+
+    private void SendRpcReply(string reqId, bool ok, object? data, string? error)
+    {
+        if (IsDisposed) return;
+        string json = JsonSerializer.Serialize(new { reqId, ok, data, error }, JsonOpts);
+        BeginInvoke(() =>
+        {
+            try { _webView.CoreWebView2?.PostWebMessageAsJson(json); } catch { }
+        });
+    }
+
+    private void SendPushEvent(string eventName, object payload)
+    {
+        if (IsDisposed) return;
+        string json = JsonSerializer.Serialize(new { @event = eventName, payload }, JsonOpts);
+        BeginInvoke(() =>
+        {
+            try { _webView.CoreWebView2?.PostWebMessageAsJson(json); } catch { }
+        });
+    }
+
+    private static byte[] LoadEmbeddedUiBytes()
+    {
+        var asm = Assembly.GetExecutingAssembly();
+        string? resName = asm.GetManifestResourceNames()
+            .FirstOrDefault(n => n.EndsWith("index.html", StringComparison.OrdinalIgnoreCase));
+        if (resName == null)
+            return Encoding.UTF8.GetBytes("<html><body>UI Resource Missing</body></html>");
+
+        using var s = asm.GetManifestResourceStream(resName)!;
+        using var ms = new MemoryStream();
+        s.CopyTo(ms);
+        return ms.ToArray();
+    }
+
+    private static string GuessImageMime(string path) => Path.GetExtension(path).ToLowerInvariant() switch
+    {
+        ".png" => "image/png",
+        ".gif" => "image/gif",
+        ".webp" => "image/webp",
+        ".bmp" => "image/bmp",
+        _ => "image/jpeg"
+    };
+}
