@@ -22,7 +22,7 @@ public sealed class UpdateCheckResult
 
 public static class AutoUpdater
 {
-    public const string CurrentVersionString = "2.2.0";
+    public const string CurrentVersionString = "2.2.1";
     public const string GithubRepo = "Fkiniar/WallpaperPNG-Studio";
     private const string LatestReleaseApi = $"https://api.github.com/repos/{GithubRepo}/releases/latest";
     private const string ReleasesPageUrl = $"https://github.com/{GithubRepo}/releases";

@@ -45,10 +45,42 @@ public sealed class CloudflareTunnelManager : IDisposable
         return File.Exists(path) && new FileInfo(path).Length > 5 * 1024 * 1024;
     }
 
+    // Called only from an explicit user-confirmed installation.
+    public async Task InstallAsync(Action<long, long>? progress, CancellationToken ct = default)
+    {
+        await _gate.WaitAsync(ct);
+        try
+        {
+            if (IsBinaryInstalled()) return;
+            string path = GetToolBinaryPath();
+            try { await Task.Run(() => DownloadCloudflaredBinaryAsync(path, progress, ct), ct).ConfigureAwait(false); }
+            finally { if (File.Exists(path + ".tmp")) File.Delete(path + ".tmp"); }
+        }
+        finally { _gate.Release(); }
+    }
+
+    public async Task UninstallAsync()
+    {
+        await _gate.WaitAsync();
+        try
+        {
+            if (_process is { HasExited: false } running)
+            {
+                running.Kill(entireProcessTree: true);
+                if (!await Task.Run(() => running.WaitForExit(5000)).ConfigureAwait(false))
+                    throw new IOException("跨网工具未能退出，请稍后再试。");
+            }
+            StopTunnelInternal();
+            string path = GetToolBinaryPath();
+            File.Delete(path + ".tmp");
+            File.Delete(path);
+        }
+        finally { _gate.Release(); }
+    }
+
     public async Task<string> StartOrGetTunnelAsync(
         int localPort,
         Action<string>? onStatus = null,
-        Action<long, long>? onDownloadProgress = null,
         CancellationToken ct = default)
     {
         await _gate.WaitAsync(ct);
@@ -61,12 +93,9 @@ public sealed class CloudflareTunnelManager : IDisposable
 
             string binPath = GetToolBinaryPath();
             if (!IsBinaryInstalled())
-            {
-                onStatus?.Invoke("首次启用：正在下载 Cloudflare 官方加密隧道组件...");
-                await DownloadCloudflaredBinaryAsync(binPath, onDownloadProgress, ct);
-            }
+                throw new FileNotFoundException("未安装跨网工具，请点击跨网并确认下载。");
 
-            onStatus?.Invoke("正在建立 HTTPS 校园网穿透加密隧道...");
+            onStatus?.Invoke("正在建立跨网连接…");
 
             var tcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
             var psi = new ProcessStartInfo
@@ -120,7 +149,7 @@ public sealed class CloudflareTunnelManager : IDisposable
                 await using (timeoutCts.Token.Register(() =>
                     tcs.TrySetException(new TimeoutException("连接 Cloudflare 穿透节点超时（若校园网拦截了该节点，建议使用旁边的「Windows 电脑移动热点 192.168.137.1」极速直连）。"))))
                 {
-                    string url = await tcs.Task;
+                    string url = await tcs.Task.ConfigureAwait(false);
                     PublicHttpsUrl = url;
                     return url;
                 }
@@ -181,7 +210,9 @@ public sealed class CloudflareTunnelManager : IDisposable
 
         if (OperatingSystem.IsWindows())
         {
-            AutoUpdater.VerifyValidWindowsPeExecutable(tmpPath);
+            AutoUpdater.VerifyValidWindowsPeExecutable(tmpPath, resp.Content.Headers.ContentLength ?? 0);
+            if (new FileInfo(tmpPath).Length <= 5 * 1024 * 1024)
+                throw new InvalidDataException("跨网工具下载不完整，请重试。");
         }
         else
         {
@@ -189,8 +220,7 @@ public sealed class CloudflareTunnelManager : IDisposable
                 throw new InvalidDataException("下载的隧道组件体积不完整。");
         }
 
-        if (File.Exists(targetPath)) File.Delete(targetPath);
-        File.Move(tmpPath, targetPath);
+        File.Move(tmpPath, targetPath, overwrite: true);
 
         if (!OperatingSystem.IsWindows())
         {

@@ -862,6 +862,30 @@ public sealed class MainForm : Form
                 return new { opened = true };
             }
 
+            case "tunnelToolStatus":
+                return new { installed = CloudflareTunnelManager.IsBinaryInstalled(),
+                    present = File.Exists(CloudflareTunnelManager.GetToolBinaryPath()) };
+            case "prepareTunnel":
+            {
+                if (CloudflareTunnelManager.IsBinaryInstalled()) return true;
+                var answer = MessageBox.Show(this,
+                    "尚未安装可用的跨网工具 cloudflared。是否从 Cloudflare 官方 GitHub 下载并启用跨网？\n\n" +
+                    "工具会保存在本机 WallpaperPNG 的 tools 目录，可在此页面卸载。取消后仍可使用同一 Wi-Fi 或电脑热点。",
+                    "下载跨网工具", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2);
+                if (answer != DialogResult.Yes) return false;
+                await _tunnelManager.InstallAsync((done,total) =>
+                    SendPushEvent("tunnelDownloadProgress",new { done,total }));
+                return true;
+            }
+            case "uninstallTunnelTool":
+            {
+                if (MessageBox.Show(this,
+                    "卸载 WallpaperPNG 下载的 cloudflared？\n\n当前跨网连接将断开。壁纸、设置和其他位置的同名工具都会保留。",
+                    "卸载跨网工具", MessageBoxButtons.YesNo, MessageBoxIcon.Warning,
+                    MessageBoxDefaultButton.Button2) != DialogResult.Yes) return false;
+                await _tunnelManager.UninstallAsync();
+                return true;
+            }
             case "startMobileServer":
             case "getMobileQr":
             {
@@ -913,8 +937,7 @@ public sealed class MainForm : Form
                 {
                     string publicBase = await _tunnelManager.StartOrGetTunnelAsync(
                         _mobileServer.Port,
-                        status => SendPushEvent("tunnelStatus", new { status }),
-                        (done, total) => SendPushEvent("tunnelDownloadProgress", new { done, total }));
+                        status => SendPushEvent("tunnelStatus", new { status }));
                     url = $"{publicBase}/?{queryTail}";
                 }
                 else

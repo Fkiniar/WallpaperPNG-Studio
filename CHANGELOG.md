@@ -1,3 +1,9 @@
+# WallpaperPNG Studio v2.2.1
+
+- 手机伴侣的入口改为「跨网（校园网或者5G穿透）」。
+- 显示 cloudflared 安装状态。缺少工具时，选择“是”才会从 Cloudflare 官方 GitHub 下载。选择“否”保留当前局域网二维码。
+- 同页新增「卸载此工具」。确认后会断开跨网连接，仅移除 WallpaperPNG 管理的 cloudflared 和临时下载文件，保留壁纸和设置。
+
 # WallpaperPNG Studio v2.2.0
 
 基于 Fkiniar/WallpaperPNG-Studio 的 e255bb1，合并原计划的 2.1.1 修复。
