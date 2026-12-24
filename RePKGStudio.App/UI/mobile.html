@@ -606,6 +606,13 @@
   let activeScope = 'all';
   let currentFilter = 'all';
   let searchQuery = '';
+  const urlParams = new URLSearchParams(location.search);
+  const authKey = urlParams.get('k') || '';
+
+  function withAuth(url) {
+    if (!authKey) return url;
+    return url + (url.includes('?') ? '&' : '?') + 'k=' + encodeURIComponent(authKey);
+  }
 
   // Studio crop state
   let curItem = null;
@@ -650,7 +657,7 @@
 
   async function init() {
     try {
-      const r = await fetch('/api/wallpapers');
+      const r = await fetch(withAuth('/api/wallpapers'));
       const data = await r.json();
       allItems = data.items || [];
       accounts = data.accounts || [];
@@ -672,8 +679,7 @@
       renderGallery();
 
       // Check if QR code requested opening a specific wallpaper immediately (?open=<id>)
-      const params = new URLSearchParams(location.search);
-      const openId = params.get('open');
+      const openId = urlParams.get('open');
       if (openId) {
         const target = allItems.find(x => x.id === openId);
         if (target) openStudio(target);
@@ -717,7 +723,7 @@
       el.className = 'm-card';
       const badge = item.kind === 'video' ? 'MP4 视频' : 'PKG 场景';
       el.innerHTML = `
-        <img loading="lazy" src="/api/preview?id=${encodeURIComponent(item.id)}" alt="" />
+        <img loading="lazy" src="${withAuth('/api/preview?id=' + encodeURIComponent(item.id))}" alt="" />
         <span class="m-badge ${item.kind === 'video' ? 'video' : ''}">${badge}</span>
         <div class="m-card-foot">
           <div class="m-card-title">${esc(item.title)}</div>
@@ -736,7 +742,7 @@
     studio.classList.add('open');
     document.body.style.overflow = 'hidden';
 
-    const r = await fetch(`/api/inspect?id=${encodeURIComponent(item.id)}`);
+    const r = await fetch(withAuth(`/api/inspect?id=${encodeURIComponent(item.id)}`));
     curInspect = await r.json();
 
     const textures = curInspect.textures || [];
@@ -798,8 +804,8 @@
       btnDownloadMp4.style.display = 'inline-block';
 
       const vUrl = cand.kind === 'video'
-        ? `/api/video?id=${encodeURIComponent(curItem.id)}`
-        : `/api/pkgvideo?id=${encodeURIComponent(curItem.id)}&entry=${encodeURIComponent(cand.entry)}`;
+        ? withAuth(`/api/video?id=${encodeURIComponent(curItem.id)}`)
+        : withAuth(`/api/pkgvideo?id=${encodeURIComponent(curItem.id)}&entry=${encodeURIComponent(cand.entry)}`);
       cropVideo.src = vUrl;
       cropVideo.play().then(() => { btnTogglePlay.textContent = '暂停'; }).catch(() => { btnTogglePlay.textContent = '播放'; });
 
@@ -814,11 +820,11 @@
       videoScrubRow.style.display = 'none';
       btnDownloadMp4.style.display = 'none';
 
-      let imgUrl = `/api/preview?id=${encodeURIComponent(curItem.id)}`;
+      let imgUrl = withAuth(`/api/preview?id=${encodeURIComponent(curItem.id)}`);
       if (cand.kind === 'tex') {
-        imgUrl = `/api/tex?id=${encodeURIComponent(curItem.id)}&entry=${encodeURIComponent(cand.entry)}&max=1600`;
+        imgUrl = withAuth(`/api/tex?id=${encodeURIComponent(curItem.id)}&entry=${encodeURIComponent(cand.entry)}&max=1600`);
       } else if (cand.kind === 'loose') {
-        imgUrl = `/api/looseimg?id=${encodeURIComponent(curItem.id)}&idx=${cand.idx || 0}`;
+        imgUrl = withAuth(`/api/looseimg?id=${encodeURIComponent(curItem.id)}&idx=${cand.idx || 0}`);
       }
 
       cropImg.onload = () => {
@@ -1006,8 +1012,8 @@
   btnDownloadMp4.addEventListener('click', () => {
     if (!curItem || !curSource) return;
     const dlUrl = curSource.kind === 'video'
-      ? `/api/video?id=${encodeURIComponent(curItem.id)}&dl=1`
-      : `/api/pkgvideo?id=${encodeURIComponent(curItem.id)}&entry=${encodeURIComponent(curSource.entry)}&dl=1`;
+      ? withAuth(`/api/video?id=${encodeURIComponent(curItem.id)}&dl=1`)
+      : withAuth(`/api/pkgvideo?id=${encodeURIComponent(curItem.id)}&entry=${encodeURIComponent(curSource.entry)}&dl=1`);
     location.href = dlUrl;
   });
 
@@ -1060,8 +1066,8 @@
           h: nh.toFixed(5)
         });
 
-        const inlineUrl = `/api/crop?${q.toString()}&dl=0`;
-        const dlUrl = `/api/crop?${q.toString()}&dl=1`;
+        const inlineUrl = withAuth(`/api/crop?${q.toString()}&dl=0`);
+        const dlUrl = withAuth(`/api/crop?${q.toString()}&dl=1`);
 
         const resp = await fetch(inlineUrl);
         if (!resp.ok) throw new Error('电脑端裁切失败');

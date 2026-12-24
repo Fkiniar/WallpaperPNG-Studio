@@ -25,6 +25,7 @@ public sealed class MainForm : Form
     private (string Key, byte[] Data)? _cachedEmbeddedMedia;
     private readonly object _mediaCacheLock = new();
     private LanMobileServer? _mobileServer;
+    private readonly CloudflareTunnelManager _tunnelManager = new();
     private List<SteamAccountInfo> _lastAccounts = new();
     private string? _lastActiveAccountId32;
 
@@ -55,7 +56,11 @@ public sealed class MainForm : Form
 
         HandleCreated += (_, _) => ApplyImmersiveDarkTitleBar();
         Load += async (_, _) => await InitializeWebViewAsync();
-        FormClosed += (_, _) => _mobileServer?.Dispose();
+        FormClosed += (_, _) =>
+        {
+            _tunnelManager.Dispose();
+            _mobileServer?.Dispose();
+        };
     }
 
     private void ApplyImmersiveDarkTitleBar()
@@ -860,6 +865,16 @@ public sealed class MainForm : Form
                     _mobileServer.Start(19431);
                 }
 
+                bool useTunnel = payload.ValueKind == JsonValueKind.Object
+                    && payload.TryGetProperty("useTunnel", out var ut) && ut.ValueKind == JsonValueKind.True;
+                bool refreshToken = payload.ValueKind == JsonValueKind.Object
+                    && payload.TryGetProperty("refreshToken", out var rt) && rt.ValueKind == JsonValueKind.True;
+
+                if (refreshToken)
+                {
+                    _mobileServer.RegenerateToken();
+                }
+
                 var ips = NetworkHelper.GetCandidateLanIps();
                 string? reqIp = payload.ValueKind == JsonValueKind.Object && payload.TryGetProperty("ip", out var ipP)
                     ? ipP.GetString()
@@ -872,14 +887,31 @@ public sealed class MainForm : Form
                     ? reqIp!
                     : ips[0].Ip;
 
-                string url = string.IsNullOrWhiteSpace(openId)
-                    ? $"http://{chosenIp}:{_mobileServer.Port}/"
-                    : $"http://{chosenIp}:{_mobileServer.Port}/?open={Uri.EscapeDataString(openId)}";
+                string queryTail = $"k={Uri.EscapeDataString(_mobileServer.AccessToken)}";
+                if (!string.IsNullOrWhiteSpace(openId))
+                    queryTail += $"&open={Uri.EscapeDataString(openId)}";
+
+                string url;
+                if (useTunnel)
+                {
+                    string publicBase = await _tunnelManager.StartOrGetTunnelAsync(
+                        _mobileServer.Port,
+                        status => SendPushEvent("tunnelStatus", new { status }),
+                        (done, total) => SendPushEvent("tunnelDownloadProgress", new { done, total }));
+                    url = $"{publicBase}/?{queryTail}";
+                }
+                else
+                {
+                    if (_tunnelManager.IsTunnelActive)
+                        _tunnelManager.StopTunnel();
+                    url = $"http://{chosenIp}:{_mobileServer.Port}/?{queryTail}";
+                }
 
                 string qrDataUrl = NetworkHelper.GenerateQrDataUrl(url);
                 return new
                 {
                     running = true,
+                    tunnelActive = _tunnelManager.IsTunnelActive,
                     port = _mobileServer.Port,
                     ips,
                     selectedIp = chosenIp,
@@ -890,6 +922,7 @@ public sealed class MainForm : Form
 
             case "stopMobileServer":
             {
+                _tunnelManager.StopTunnel();
                 _mobileServer?.Stop();
                 return new { running = false };
             }
@@ -924,6 +957,7 @@ public sealed class MainForm : Form
                     currentExe,
                     (done, total) => SendPushEvent("updateDownloadProgress", new { done, total }));
 
+                _tunnelManager.Dispose();
                 _mobileServer?.Dispose();
                 AutoUpdater.ApplyHotSwapAndRestart(tempNewExe, currentExe);
 

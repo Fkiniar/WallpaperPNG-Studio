@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Web;
@@ -36,6 +37,15 @@ public sealed class LanMobileServer : IDisposable
     public int Port { get; private set; }
     public bool IsRunning => _listener != null;
     public int TotalRequestsServed => _connectedClientsCount;
+    public string AccessToken { get; private set; } = GenerateSecureToken();
+
+    private static string GenerateSecureToken()
+    {
+        byte[] bytes = RandomNumberGenerator.GetBytes(16);
+        return Convert.ToHexString(bytes).ToLowerInvariant();
+    }
+
+    public void RegenerateToken() => AccessToken = GenerateSecureToken();
 
     public LanMobileServer(
         Func<MobileGallerySnapshot> snapshotProvider,
@@ -79,6 +89,7 @@ public sealed class LanMobileServer : IDisposable
 
         _listener = bound;
         Port = chosenPort;
+        AccessToken = GenerateSecureToken();
         _cts = new CancellationTokenSource();
         _ = Task.Run(() => AcceptLoopAsync(_listener, _cts.Token));
         return Port;
@@ -170,6 +181,15 @@ public sealed class LanMobileServer : IDisposable
             string queryStr = qIdx >= 0 ? rawTarget[(qIdx + 1)..] : "";
             var query = HttpUtility.ParseQueryString(queryStr);
             headers.TryGetValue("Range", out string? rangeHeader);
+            headers.TryGetValue("Cookie", out string? cookieHeader);
+
+            // Enforce 128-bit ephemeral AccessToken check (via ?k=<token> OR wpng_auth Cookie)
+            if (!IsAuthorized(query["k"], cookieHeader))
+            {
+                const string deniedHtml = "<!DOCTYPE html><html><head><meta charset='utf-8'/><meta name='viewport' content='width=device-width,initial-scale=1'/></head><body style='background:#080a0f;color:#f1f5f9;font-family:sans-serif;display:flex;align-items:center;justify-content:center;height:90vh;text-align:center;padding:24px;'><div><h2 style='color:#34d399;'>🔒 访问受动态密钥保护</h2><p style='color:#94a3b8;line-height:1.6;'>该连接需要一次性安全口令，请在电脑端 WallpaperPNG Studio 的「📱 手机伴侣」窗口重新扫描最新二维码。</p></div></body></html>";
+                await WriteSimpleResponseAsync(stream, 403, "Forbidden", "text/html; charset=utf-8", Encoding.UTF8.GetBytes(deniedHtml), ct);
+                return;
+            }
 
             try
             {
@@ -193,7 +213,8 @@ public sealed class LanMobileServer : IDisposable
         if (path == "/" || path == "/index.html")
         {
             byte[] html = _mobileHtmlProvider();
-            await WriteSimpleResponseAsync(stream, 200, "OK", "text/html; charset=utf-8", html, ct, "Cache-Control: no-cache");
+            string cookieHdr = $"Cache-Control: no-cache\r\nSet-Cookie: wpng_auth={AccessToken}; Path=/; HttpOnly; SameSite=Lax";
+            await WriteSimpleResponseAsync(stream, 200, "OK", "text/html; charset=utf-8", html, ct, cookieHdr);
             return;
         }
 
@@ -576,6 +597,34 @@ public sealed class LanMobileServer : IDisposable
             end = Math.Min(start + maxChunk - 1, totalLength - 1);
 
         return end >= start;
+    }
+
+    private bool IsAuthorized(string? queryToken, string? cookieHeader)
+    {
+        string expected = AccessToken;
+        if (string.IsNullOrEmpty(expected)) return true;
+
+        if (!string.IsNullOrEmpty(queryToken) &&
+            CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(queryToken), Encoding.ASCII.GetBytes(expected)))
+        {
+            return true;
+        }
+
+        if (!string.IsNullOrEmpty(cookieHeader))
+        {
+            foreach (var part in cookieHeader.Split(';'))
+            {
+                string trimmed = part.Trim();
+                if (trimmed.StartsWith("wpng_auth=", StringComparison.Ordinal))
+                {
+                    string val = trimmed["wpng_auth=".Length..].Trim();
+                    if (CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(val), Encoding.ASCII.GetBytes(expected)))
+                        return true;
+                }
+            }
+        }
+
+        return false;
     }
 
     private static int FindHeaderEnd(byte[] buf, int len)

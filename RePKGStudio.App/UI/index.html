@@ -1110,6 +1110,35 @@
     display: inline-block;
   }
 
+  .mode-switch {
+    display: flex;
+    width: 100%;
+    padding: 3px;
+    border-radius: 10px;
+    background: rgba(0, 0, 0, 0.3);
+    border: 1px solid var(--border-subtle);
+    gap: 4px;
+  }
+
+  .mode-btn {
+    flex: 1;
+    height: 32px;
+    border-radius: 7px;
+    border: none;
+    background: transparent;
+    color: var(--text-secondary);
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.16s ease;
+  }
+
+  .mode-btn.active {
+    background: rgba(16, 185, 129, 0.18);
+    color: #6ee7b7;
+    box-shadow: inset 0 0 0 1px rgba(52, 211, 153, 0.38);
+  }
+
   @keyframes slideIn {
     from { opacity: 0; transform: translateY(10px); }
     to   { opacity: 1; transform: translateY(0); }
@@ -1132,7 +1161,7 @@
       <div>
         <div style="display:flex; align-items:center; gap:6px;">
           <span class="brand-title">WallpaperPNG Studio</span>
-          <span class="ver-tag" id="verBadge" title="点击检查 GitHub 更新">v2.0.1</span>
+          <span class="ver-tag" id="verBadge" title="点击检查 GitHub 更新">v2.1.0</span>
         </div>
         <div class="brand-sub" id="workshopStat">正在扫描 Steam 创意工坊...</div>
       </div>
@@ -1333,36 +1362,43 @@
 
 <!-- MOBILE COMPANION QR MODAL -->
 <div class="mobile-modal" id="mobileModal">
-  <div class="mobile-card">
+  <div class="mobile-card" style="width:465px;">
     <div style="width:100%; display:flex; justify-content:space-between; align-items:center;">
       <div>
         <div style="font-size:16px; font-weight:700; color:#fff;">📱 手机无线壁纸工坊</div>
-        <div style="font-size:11.5px; color:var(--text-secondary); margin-top:2px;">iPhone / 安卓同一 Wi-Fi 扫码即用 · 免装 App · 零外网上传</div>
+        <div style="font-size:11.5px; color:var(--text-secondary); margin-top:2px;">iPhone / 安卓免装 App · 128位一次性动态密钥保护</div>
       </div>
       <button class="btn-ghost" id="btnCloseMobileModal" style="padding:0 9px; height:28px;">✕</button>
     </div>
 
+    <div class="mode-switch">
+      <button class="mode-btn active" id="btnModeLan" data-tunnel="0">📶 同 Wi-Fi / 电脑热点（极速）</button>
+      <button class="mode-btn" id="btnModeTunnel" data-tunnel="1">🌐 校园网 / 5G 穿透（跨网）</button>
+    </div>
+
     <div class="qr-box" id="qrSvgBox"></div>
+
+    <div style="display:flex; align-items:center; gap:10px; font-size:11.5px;">
+      <span style="color:#6ee7b7;">🔒 动态口令已加密保护</span>
+      <button class="link-btn" id="btnRefreshToken" title="立即作废旧二维码并生成全新随机密钥">🔄 刷新密钥</button>
+      <button class="link-btn" id="btnCopyMobileUrl">📋 复制链接</button>
+    </div>
 
     <label class="opt-label" style="color:#e2e8f0; font-weight:500;">
       <input type="checkbox" id="chkDirectCurrentItem" />
       🎯 扫码直达当前选中的这张壁纸（不勾则打开手机完整仓库）
     </label>
 
-    <div style="width:100%; display:flex; flex-direction:column; gap:7px;">
-      <div style="display:flex; gap:7px; width:100%;">
-        <select id="mobileIpSelect" class="select-ctrl" style="flex:1;"></select>
-        <button class="btn-ghost" id="btnCopyMobileUrl">复制链接</button>
-      </div>
-      <div id="mobileUrlText" style="font-size:11.5px; color:var(--accent-cyan); text-align:center; user-select:text;"></div>
+    <div id="lanIpRow" style="width:100%; display:flex; flex-direction:column; gap:5px;">
+      <select id="mobileIpSelect" class="select-ctrl" style="width:100%;"></select>
     </div>
 
-    <div style="font-size:11.5px; color:var(--text-muted); line-height:1.55; background:rgba(255,255,255,0.03); padding:8px 11px; border-radius:9px; border:1px solid var(--border-subtle);">
-      💡 手机扫码后可使用<strong>「锁屏时钟 & 灵动岛模拟器」</strong>自由缩放竖屏构图并无损存入系统相册。若首次开启弹出 Windows 防火墙提示，请勾选“专用网络”并允许。
+    <div id="mobileHelperTip" style="width:100%; font-size:11.5px; color:var(--text-muted); line-height:1.55; background:rgba(255,255,255,0.03); padding:8px 11px; border-radius:9px; border:1px solid var(--border-subtle);">
+      💡 <strong>校园网免流量妙招</strong>：也可打开电脑右下角「移动热点」让手机连，上方选 <code>192.168.137.1</code> 秒传；或切到上方「🌐 校园网 / 5G 穿透」用手机流量直接扫！
     </div>
 
     <div style="width:100%; display:flex; gap:10px; justify-content:flex-end;">
-      <button class="btn-ghost" id="btnStopMobileServer" style="color:#fda4af; border-color:rgba(244,63,94,0.3);">停止局域网服务</button>
+      <button class="btn-ghost" id="btnStopMobileServer" style="color:#fda4af; border-color:rgba(244,63,94,0.3);">停止服务并销毁密钥</button>
       <button class="btn-stage primary" id="btnKeepMobileRunning" style="flex:none; padding:0 18px;">后台保持连接</button>
     </div>
   </div>
@@ -2124,6 +2160,13 @@
       } else {
         document.getElementById('updProgText').textContent = `已下载 ${doneMb} MB...`;
       }
+    } else if (eventName === 'tunnelStatus') {
+      qrSvgBox.innerHTML = `<div style="padding:14px;text-align:center;color:#083358;font-size:12px;font-weight:600;line-height:1.5;">${escHtml(payload.status)}</div>`;
+    } else if (eventName === 'tunnelDownloadProgress') {
+      const doneMb = (payload.done / (1024 * 1024)).toFixed(1);
+      const totalMb = (Math.max(1, payload.total) / (1024 * 1024)).toFixed(1);
+      const pct = Math.min(100, Math.round((payload.done / Math.max(1, payload.total)) * 100));
+      qrSvgBox.innerHTML = `<div style="padding:14px;text-align:center;color:#083358;font-size:12px;font-weight:600;line-height:1.6;">首次下载官方加密组件<br/>${doneMb} / ${totalMb} MB (${pct}%)</div>`;
     }
   }
 
@@ -2404,37 +2447,79 @@
   const mobileModal = document.getElementById('mobileModal');
   const qrSvgBox = document.getElementById('qrSvgBox');
   const mobileIpSelect = document.getElementById('mobileIpSelect');
-  const mobileUrlText = document.getElementById('mobileUrlText');
+  const lanIpRow = document.getElementById('lanIpRow');
+  const mobileHelperTip = document.getElementById('mobileHelperTip');
   const chkDirectCurrentItem = document.getElementById('chkDirectCurrentItem');
   const mobileLiveDot = document.getElementById('mobileLiveDot');
+  const btnModeLan = document.getElementById('btnModeLan');
+  const btnModeTunnel = document.getElementById('btnModeTunnel');
+  let useTunnelMode = false;
   let currentMobileUrl = '';
 
   async function openMobileModal(directCurrent = false) {
     chkDirectCurrentItem.checked = !!directCurrent && !!activeId;
     mobileModal.classList.add('open');
-    qrSvgBox.innerHTML = '<span style="color:#64748b;font-size:12px;">正在开启服务...</span>';
-    await refreshMobileQr(null);
+    await refreshMobileQr(null, false);
   }
 
-  async function refreshMobileQr(preferredIp) {
+  function syncTunnelModeUi() {
+    btnModeLan.classList.toggle('active', !useTunnelMode);
+    btnModeTunnel.classList.toggle('active', useTunnelMode);
+    lanIpRow.style.display = useTunnelMode ? 'none' : 'flex';
+    mobileHelperTip.innerHTML = useTunnelMode
+      ? '🌐 <strong>HTTPS 校园网/公网加密穿透已开启</strong>：手机无需连同一 Wi-Fi，直接用 <strong>4G/5G 流量或校园网</strong> 扫码即可跨网访问（关闭服务即刻销毁临时域名）。'
+      : '💡 <strong>校园网免流量妙招</strong>：可打开电脑右下角「移动热点」让手机连，上方选 <code>192.168.137.1</code> 满速秒传；或切到上方「🌐 校园网 / 5G 穿透」用手机流量直接扫！';
+  }
+
+  async function refreshMobileQr(preferredIp, forceRefreshToken = false) {
+    syncTunnelModeUi();
+    qrSvgBox.innerHTML = `<span style="color:#475569;font-size:12px;font-weight:600;text-align:center;padding:12px;">${useTunnelMode ? '正在建立 HTTPS 穿透隧道...' : '正在生成安全二维码...'}</span>`;
     try {
       const openId = chkDirectCurrentItem.checked && activeId ? activeId : null;
-      const res = await rpc('startMobileServer', { ip: preferredIp, openId });
+      const res = await rpc('startMobileServer', {
+        ip: preferredIp,
+        openId,
+        useTunnel: useTunnelMode,
+        refreshToken: forceRefreshToken
+      });
       mobileLiveDot.classList.toggle('live', !!res.running);
       currentMobileUrl = res.url || '';
       qrSvgBox.innerHTML = res.qrDataUrl ? `<img src="${res.qrDataUrl}" alt="QR Code" />` : '';
-      mobileUrlText.textContent = currentMobileUrl;
 
-      if (res.ips && res.ips.length > 0) {
+      if (!useTunnelMode && res.ips && res.ips.length > 0) {
         mobileIpSelect.innerHTML = res.ips.map(x =>
           `<option value="${escHtml(x.ip)}" ${x.ip === res.selectedIp ? 'selected' : ''}>${escHtml(x.label)}</option>`
         ).join('');
       }
+      if (forceRefreshToken) {
+        showToast('已生成全新一次性访问密钥，旧二维码已作废');
+      }
     } catch (err) {
-      showToast('开启手机服务失败: ' + err.message, null, true);
-      mobileModal.classList.remove('open');
+      showToast('开启穿透或手机服务失败: ' + err.message, null, true);
+      if (useTunnelMode) {
+        useTunnelMode = false;
+        await refreshMobileQr(null, false);
+      } else {
+        mobileModal.classList.remove('open');
+      }
     }
   }
+
+  btnModeLan.addEventListener('click', () => {
+    if (!useTunnelMode) return;
+    useTunnelMode = false;
+    refreshMobileQr(mobileIpSelect.value, false);
+  });
+
+  btnModeTunnel.addEventListener('click', () => {
+    if (useTunnelMode) return;
+    useTunnelMode = true;
+    refreshMobileQr(null, false);
+  });
+
+  document.getElementById('btnRefreshToken').addEventListener('click', () => {
+    refreshMobileQr(mobileIpSelect.value, true);
+  });
 
   document.getElementById('btnMobileHub').addEventListener('click', () => openMobileModal(false));
   document.getElementById('btnCloseMobileModal').addEventListener('click', () => mobileModal.classList.remove('open'));
@@ -2443,20 +2528,21 @@
     if (e.target === mobileModal) mobileModal.classList.remove('open');
   });
 
-  chkDirectCurrentItem.addEventListener('change', () => refreshMobileQr(mobileIpSelect.value));
-  mobileIpSelect.addEventListener('change', () => refreshMobileQr(mobileIpSelect.value));
+  chkDirectCurrentItem.addEventListener('change', () => refreshMobileQr(mobileIpSelect.value, false));
+  mobileIpSelect.addEventListener('change', () => refreshMobileQr(mobileIpSelect.value, false));
 
   document.getElementById('btnCopyMobileUrl').addEventListener('click', async () => {
     if (!currentMobileUrl) return;
     await rpc('copyTextToClipboard', { text: currentMobileUrl });
-    showToast('已复制局域网访问链接: ' + currentMobileUrl);
+    showToast('已复制带动态口令的安全访问链接');
   });
 
   document.getElementById('btnStopMobileServer').addEventListener('click', async () => {
     await rpc('stopMobileServer');
+    useTunnelMode = false;
     mobileLiveDot.classList.remove('live');
     mobileModal.classList.remove('open');
-    showToast('局域网手机连接服务已关闭');
+    showToast('服务与临时穿透密钥已全部销毁');
   });
 
   // ================= GITHUB AUTO HOT-UPDATER =================

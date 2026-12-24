@@ -51,8 +51,11 @@ public static class NetworkHelper
                     if (b[0] == 198 && (b[1] == 18 || b[1] == 19)) continue;
 
                     string ipStr = ua.Address.ToString();
-                    int score = 0;
+                    bool isWinHotspot = (b[0] == 192 && b[1] == 168 && b[2] == 137 && b[3] == 1)
+                        || combinedName.Contains("wi-fi direct");
 
+                    int score = 0;
+                    if (isWinHotspot) score += 300;
                     if (!isVirtual) score += 100;
                     if (hasIpv4Gateway) score += 80;
                     if (ni.NetworkInterfaceType == NetworkInterfaceType.Wireless80211) score += 40;
@@ -62,13 +65,15 @@ public static class NetworkHelper
                     else if (b[0] == 10) score += 15;
                     else if (isTailscale) score += 10;
 
-                    string kindTag = isTailscale
-                        ? "Tailscale 异地组网"
-                        : ni.NetworkInterfaceType == NetworkInterfaceType.Wireless80211
-                            ? "Wi-Fi 无线局域网"
-                            : isVirtual
-                                ? "虚拟网卡"
-                                : "有线局域网";
+                    string kindTag = isWinHotspot
+                        ? "🔥 Windows 电脑移动热点 · 校园网极速直连"
+                        : isTailscale
+                            ? "Tailscale 异地组网"
+                            : ni.NetworkInterfaceType == NetworkInterfaceType.Wireless80211
+                                ? "Wi-Fi 无线局域网"
+                                : isVirtual
+                                    ? "虚拟网卡"
+                                    : "有线局域网";
 
                     list.Add(new LanEndpointInfo
                     {

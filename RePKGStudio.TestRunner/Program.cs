@@ -25,16 +25,26 @@ using var server = new LanMobileServer(
     () => Encoding.UTF8.GetBytes("<html><body>Mobile PWA</body></html>"));
 
 int port = server.Start(19431);
-Console.WriteLine($"LanMobileServer bound to port {port}");
+string token = server.AccessToken;
+Console.WriteLine($"LanMobileServer bound to port {port} with 128-bit token ({token.Length} hex chars)");
 
 using var http = new HttpClient();
 string baseUrl = $"http://127.0.0.1:{port}";
 
-// 1. Test /api/wallpapers
-var wpResp = await http.GetAsync($"{baseUrl}/api/wallpapers");
+// 0. Security Test: unauthenticated & wrong-token requests MUST return 403 Forbidden
+var unauthResp = await http.GetAsync($"{baseUrl}/api/wallpapers");
+if (unauthResp.StatusCode != HttpStatusCode.Forbidden)
+    throw new Exception($"Expected 403 without token, got {unauthResp.StatusCode}");
+var wrongResp = await http.GetAsync($"{baseUrl}/api/wallpapers?k=0000000000000000");
+if (wrongResp.StatusCode != HttpStatusCode.Forbidden)
+    throw new Exception($"Expected 403 with wrong token, got {wrongResp.StatusCode}");
+Console.WriteLine("Security 403 Forbidden check PASSED for missing & invalid tokens!");
+
+// 1. Test /api/wallpapers with valid token
+var wpResp = await http.GetAsync($"{baseUrl}/api/wallpapers?k={token}");
 wpResp.EnsureSuccessStatusCode();
 string wpJson = await wpResp.Content.ReadAsStringAsync();
-Console.WriteLine($"GET /api/wallpapers OK ({wpJson.Length / 1024} KB)");
+Console.WriteLine($"GET /api/wallpapers (authorized) OK ({wpJson.Length / 1024} KB)");
 
 // 2. Test /api/crop (9:19.5 vertical phone crop on first scene wallpaper)
 var sceneItem = summary.Items.FirstOrDefault(x => x.Kind == WallpaperKind.Scene && x.PkgPath != null);
@@ -42,7 +52,7 @@ if (sceneItem != null)
 {
     var ins = WallpaperExporter.InspectWallpaper(sceneItem);
     var topTex = ins.Textures.First();
-    string cropUrl = $"{baseUrl}/api/crop?id={Uri.EscapeDataString(sceneItem.Id)}&entry={Uri.EscapeDataString(topTex.EntryPath)}&x=0.35&y=0.0&w=0.26&h=1.0&dl=1";
+    string cropUrl = $"{baseUrl}/api/crop?k={token}&id={Uri.EscapeDataString(sceneItem.Id)}&entry={Uri.EscapeDataString(topTex.EntryPath)}&x=0.35&y=0.0&w=0.26&h=1.0&dl=1";
     var cropResp = await http.GetAsync(cropUrl);
     cropResp.EnsureSuccessStatusCode();
     byte[] cropPng = await cropResp.Content.ReadAsByteArrayAsync();
@@ -54,7 +64,7 @@ if (sceneItem != null)
 var vidItem = summary.Items.FirstOrDefault(x => x.VideoPath != null);
 if (vidItem != null)
 {
-    var req = new HttpRequestMessage(HttpMethod.Get, $"{baseUrl}/api/video?id={Uri.EscapeDataString(vidItem.Id)}");
+    var req = new HttpRequestMessage(HttpMethod.Get, $"{baseUrl}/api/video?k={token}&id={Uri.EscapeDataString(vidItem.Id)}");
     req.Headers.Range = new RangeHeaderValue(0, 1);
     var vidResp = await http.SendAsync(req);
     if (vidResp.StatusCode != HttpStatusCode.PartialContent)
@@ -66,9 +76,9 @@ if (vidItem != null)
 server.Stop();
 
 // 4. Test AutoUpdater SemVer & Live GitHub Releases API check
-if (!(AutoUpdater.ParseSemVer("v2.0.2") > AutoUpdater.ParseSemVer("2.0.1")))
+if (!(AutoUpdater.ParseSemVer("v2.1.1") > AutoUpdater.ParseSemVer("2.1.0")))
     throw new Exception("SemVer patch comparison failed");
-if (!(AutoUpdater.ParseSemVer("v2.1.0") > AutoUpdater.ParseSemVer("2.0.1")))
+if (!(AutoUpdater.ParseSemVer("v2.2.0") > AutoUpdater.ParseSemVer("2.1.0")))
     throw new Exception("SemVer minor comparison failed");
 
 try
