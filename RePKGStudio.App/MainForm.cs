@@ -24,6 +24,9 @@ public sealed class MainForm : Form
     private readonly ConcurrentDictionary<string, (byte[] Bytes, string Mime)> _thumbCache = new();
     private (string Key, byte[] Data)? _cachedEmbeddedMedia;
     private readonly object _mediaCacheLock = new();
+    private LanMobileServer? _mobileServer;
+    private List<SteamAccountInfo> _lastAccounts = new();
+    private string? _lastActiveAccountId32;
 
     private static readonly JsonSerializerOptions JsonOpts = new()
     {
@@ -34,7 +37,7 @@ public sealed class MainForm : Form
     {
         _settings = AppSettings.Load();
 
-        Text = "WallpaperPNG Studio — 壁纸高清导图工作台";
+        Text = $"WallpaperPNG Studio v{AutoUpdater.CurrentVersionString} — 壁纸高清导图工作台";
         Width = 1380;
         Height = 880;
         MinimumSize = new Size(1020, 660);
@@ -52,6 +55,7 @@ public sealed class MainForm : Form
 
         HandleCreated += (_, _) => ApplyImmersiveDarkTitleBar();
         Load += async (_, _) => await InitializeWebViewAsync();
+        FormClosed += (_, _) => _mobileServer?.Dispose();
     }
 
     private void ApplyImmersiveDarkTitleBar()
@@ -595,6 +599,8 @@ public sealed class MainForm : Form
                 {
                     var extraSteam = GetRegistrySteamPaths(out uint activeUser32);
                     var scan = SteamScanner.ScanFullWorkshopState(extraSteam, _settings.CustomWorkshopDirs, activeUser32);
+                    _lastAccounts = scan.Accounts;
+                    _lastActiveAccountId32 = scan.ActiveAccountId32;
 
                     var externalItems = _itemsById.Values.Where(x => x.IsExternalDrop).ToList();
                     _itemsById.Clear();
@@ -604,6 +610,7 @@ public sealed class MainForm : Form
                     var merged = externalItems.Concat(scan.Items).ToList();
                     return new
                     {
+                        appVersion = AutoUpdater.CurrentVersionString,
                         settings = _settings,
                         workshopDirs = scan.WorkshopDirs,
                         accounts = scan.Accounts,
@@ -840,6 +847,106 @@ public sealed class MainForm : Form
                 return new { opened = true };
             }
 
+            case "startMobileServer":
+            case "getMobileQr":
+            {
+                if (_mobileServer == null || !_mobileServer.IsRunning)
+                {
+                    _mobileServer?.Dispose();
+                    _mobileServer = new LanMobileServer(
+                        BuildMobileSnapshot,
+                        LoadEmbeddedMobileUiBytes,
+                        ExtractIconPng256);
+                    _mobileServer.Start(19431);
+                }
+
+                var ips = NetworkHelper.GetCandidateLanIps();
+                string? reqIp = payload.ValueKind == JsonValueKind.Object && payload.TryGetProperty("ip", out var ipP)
+                    ? ipP.GetString()
+                    : null;
+                string? openId = payload.ValueKind == JsonValueKind.Object && payload.TryGetProperty("openId", out var oidP)
+                    ? oidP.GetString()
+                    : null;
+
+                string chosenIp = !string.IsNullOrWhiteSpace(reqIp) && ips.Any(x => x.Ip == reqIp)
+                    ? reqIp!
+                    : ips[0].Ip;
+
+                string url = string.IsNullOrWhiteSpace(openId)
+                    ? $"http://{chosenIp}:{_mobileServer.Port}/"
+                    : $"http://{chosenIp}:{_mobileServer.Port}/?open={Uri.EscapeDataString(openId)}";
+
+                string qrDataUrl = NetworkHelper.GenerateQrDataUrl(url);
+                return new
+                {
+                    running = true,
+                    port = _mobileServer.Port,
+                    ips,
+                    selectedIp = chosenIp,
+                    url,
+                    qrDataUrl
+                };
+            }
+
+            case "stopMobileServer":
+            {
+                _mobileServer?.Stop();
+                return new { running = false };
+            }
+
+            case "copyTextToClipboard":
+            {
+                string text = payload.GetProperty("text").GetString() ?? "";
+                if (!string.IsNullOrEmpty(text))
+                    Clipboard.SetText(text);
+                return new { copied = true };
+            }
+
+            case "checkUpdate":
+            {
+                return await AutoUpdater.CheckForUpdateAsync();
+            }
+
+            case "performHotUpdate":
+            {
+                string dlUrl = payload.GetProperty("downloadUrl").GetString() ?? "";
+                long expectedSize = payload.TryGetProperty("expectedSize", out var es) && es.TryGetInt64(out long s) ? s : 0;
+                if (string.IsNullOrWhiteSpace(dlUrl))
+                    throw new InvalidOperationException("该版本未包含可直接下载的 EXE 附件，请点击网页链接前往下载。");
+
+                string? currentExe = Environment.ProcessPath;
+                if (string.IsNullOrWhiteSpace(currentExe) || !File.Exists(currentExe))
+                    throw new InvalidOperationException("无法定位当前运行的可执行文件路径。");
+
+                string tempNewExe = await AutoUpdater.DownloadUpdateToTempAsync(
+                    dlUrl,
+                    expectedSize,
+                    currentExe,
+                    (done, total) => SendPushEvent("updateDownloadProgress", new { done, total }));
+
+                _mobileServer?.Dispose();
+                AutoUpdater.ApplyHotSwapAndRestart(tempNewExe, currentExe);
+
+                _ = Task.Run(async () =>
+                {
+                    await Task.Delay(250);
+                    BeginInvoke(() => Application.Exit());
+                });
+
+                return new { updating = true };
+            }
+
+            case "openExternalUrl":
+            {
+                string url = payload.GetProperty("url").GetString() ?? "";
+                if (url.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
+                    url.StartsWith("http://", StringComparison.OrdinalIgnoreCase))
+                {
+                    Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+                }
+                return new { opened = true };
+            }
+
             default:
                 throw new NotSupportedException($"未知指令: {cmd}");
         }
@@ -924,6 +1031,67 @@ public sealed class MainForm : Form
         {
             try { _webView.CoreWebView2?.PostWebMessageAsJson(json); } catch { }
         });
+    }
+
+    private MobileGallerySnapshot BuildMobileSnapshot()
+    {
+        var all = _itemsById.Values
+            .OrderByDescending(x => x.IsExternalDrop)
+            .ThenByDescending(x => x.UpdatedUnixMs)
+            .ToList();
+
+        return new MobileGallerySnapshot
+        {
+            Accounts = _lastAccounts,
+            ActiveAccountId32 = _lastActiveAccountId32,
+            Items = all
+        };
+    }
+
+    private static byte[] LoadEmbeddedMobileUiBytes()
+    {
+        var asm = Assembly.GetExecutingAssembly();
+        string? resName = asm.GetManifestResourceNames()
+            .FirstOrDefault(n => n.EndsWith("mobile.html", StringComparison.OrdinalIgnoreCase));
+        if (resName == null)
+            return Encoding.UTF8.GetBytes("<html><body>Mobile UI Resource Missing</body></html>");
+
+        using var s = asm.GetManifestResourceStream(resName)!;
+        using var ms = new MemoryStream();
+        s.CopyTo(ms);
+        return ms.ToArray();
+    }
+
+    private static byte[]? ExtractIconPng256()
+    {
+        try
+        {
+            var asm = Assembly.GetExecutingAssembly();
+            string? icoRes = asm.GetManifestResourceNames()
+                .FirstOrDefault(n => n.EndsWith("app.ico", StringComparison.OrdinalIgnoreCase));
+            if (icoRes == null) return null;
+
+            using var s = asm.GetManifestResourceStream(icoRes)!;
+            using var ms = new MemoryStream();
+            s.CopyTo(ms);
+            byte[] ico = ms.ToArray();
+            if (ico.Length < 22) return null;
+            int count = BitConverter.ToUInt16(ico, 4);
+            int entryPos = 6 + (count - 1) * 16;
+            int len = BitConverter.ToInt32(ico, entryPos + 8);
+            int off = BitConverter.ToInt32(ico, entryPos + 12);
+            if (off > 0 && len > 0 && off + len <= ico.Length)
+            {
+                byte[] png = new byte[len];
+                Buffer.BlockCopy(ico, off, png, 0, len);
+                return png;
+            }
+        }
+        catch
+        {
+            // Ignore
+        }
+        return null;
     }
 
     private static byte[] LoadEmbeddedUiBytes()

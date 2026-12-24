@@ -1,0 +1,604 @@
+using System.Collections.Concurrent;
+using System.Globalization;
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
+using System.Text.Json;
+using System.Web;
+
+namespace RePKGStudio.Core;
+
+public sealed class MobileGallerySnapshot
+{
+    public List<SteamAccountInfo> Accounts { get; set; } = new();
+    public string? ActiveAccountId32 { get; set; }
+    public List<WallpaperItem> Items { get; set; } = new();
+}
+
+public sealed class LanMobileServer : IDisposable
+{
+    private readonly Func<MobileGallerySnapshot> _snapshotProvider;
+    private readonly Func<byte[]> _mobileHtmlProvider;
+    private readonly Func<byte[]?>? _appIconPngProvider;
+    private readonly ConcurrentDictionary<string, (byte[] Bytes, string Mime)> _previewCache = new();
+    private (string Key, byte[] Data)? _cachedPkgVideo;
+    private readonly object _videoLock = new();
+
+    private TcpListener? _listener;
+    private CancellationTokenSource? _cts;
+    private int _connectedClientsCount;
+
+    private static readonly JsonSerializerOptions JsonOpts = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase
+    };
+
+    public int Port { get; private set; }
+    public bool IsRunning => _listener != null;
+    public int TotalRequestsServed => _connectedClientsCount;
+
+    public LanMobileServer(
+        Func<MobileGallerySnapshot> snapshotProvider,
+        Func<byte[]> mobileHtmlProvider,
+        Func<byte[]?>? appIconPngProvider = null)
+    {
+        _snapshotProvider = snapshotProvider;
+        _mobileHtmlProvider = mobileHtmlProvider;
+        _appIconPngProvider = appIconPngProvider;
+    }
+
+    public int Start(int preferredPort = 19431)
+    {
+        if (IsRunning) return Port;
+
+        TcpListener? bound = null;
+        int chosenPort = 0;
+
+        for (int p = preferredPort; p < preferredPort + 15; p++)
+        {
+            try
+            {
+                var candidate = new TcpListener(IPAddress.Any, p);
+                candidate.Start(64);
+                bound = candidate;
+                chosenPort = p;
+                break;
+            }
+            catch
+            {
+                // Port in use, try next
+            }
+        }
+
+        if (bound == null)
+        {
+            bound = new TcpListener(IPAddress.Any, 0);
+            bound.Start(64);
+            chosenPort = ((IPEndPoint)bound.LocalEndpoint).Port;
+        }
+
+        _listener = bound;
+        Port = chosenPort;
+        _cts = new CancellationTokenSource();
+        _ = Task.Run(() => AcceptLoopAsync(_listener, _cts.Token));
+        return Port;
+    }
+
+    public void Stop()
+    {
+        try { _cts?.Cancel(); } catch { }
+        try { _listener?.Stop(); } catch { }
+        _listener = null;
+        _cts = null;
+    }
+
+    private async Task AcceptLoopAsync(TcpListener listener, CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            try
+            {
+                TcpClient client = await listener.AcceptTcpClientAsync(ct);
+                client.NoDelay = true;
+                _ = Task.Run(() => HandleClientAsync(client, ct), ct);
+            }
+            catch (OperationCanceledException)
+            {
+                break;
+            }
+            catch
+            {
+                if (ct.IsCancellationRequested) break;
+            }
+        }
+    }
+
+    private async Task HandleClientAsync(TcpClient client, CancellationToken ct)
+    {
+        using (client)
+        {
+            client.ReceiveTimeout = 15000;
+            client.SendTimeout = 30000;
+            await using NetworkStream stream = client.GetStream();
+
+            // Read HTTP request headers (up to 32 KB)
+            byte[] headerBuf = new byte[32768];
+            int totalRead = 0;
+            int headerEnd = -1;
+
+            while (totalRead < headerBuf.Length)
+            {
+                int n = await stream.ReadAsync(headerBuf.AsMemory(totalRead, headerBuf.Length - totalRead), ct);
+                if (n <= 0) return;
+                totalRead += n;
+                headerEnd = FindHeaderEnd(headerBuf, totalRead);
+                if (headerEnd >= 0) break;
+            }
+
+            if (headerEnd < 0) return;
+
+            string headerText = Encoding.ASCII.GetString(headerBuf, 0, headerEnd);
+            string[] lines = headerText.Split("\r\n", StringSplitOptions.RemoveEmptyEntries);
+            if (lines.Length == 0) return;
+
+            string[] reqParts = lines[0].Split(' ');
+            if (reqParts.Length < 2) return;
+
+            string method = reqParts[0].ToUpperInvariant();
+            string rawTarget = reqParts[1];
+
+            var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 1; i < lines.Length; i++)
+            {
+                int colon = lines[i].IndexOf(':');
+                if (colon > 0)
+                {
+                    headers[lines[i][..colon].Trim()] = lines[i][(colon + 1)..].Trim();
+                }
+            }
+
+            Interlocked.Increment(ref _connectedClientsCount);
+
+            if (method == "OPTIONS")
+            {
+                await WriteSimpleResponseAsync(stream, 204, "No Content", "text/plain", Array.Empty<byte>(), ct);
+                return;
+            }
+
+            int qIdx = rawTarget.IndexOf('?');
+            string routePath = (qIdx >= 0 ? rawTarget[..qIdx] : rawTarget).ToLowerInvariant();
+            string queryStr = qIdx >= 0 ? rawTarget[(qIdx + 1)..] : "";
+            var query = HttpUtility.ParseQueryString(queryStr);
+            headers.TryGetValue("Range", out string? rangeHeader);
+
+            try
+            {
+                await RouteRequestAsync(stream, routePath, query, rangeHeader, ct);
+            }
+            catch (Exception ex)
+            {
+                byte[] errBytes = JsonSerializer.SerializeToUtf8Bytes(new { error = ex.Message }, JsonOpts);
+                await WriteSimpleResponseAsync(stream, 500, "Internal Server Error", "application/json; charset=utf-8", errBytes, ct);
+            }
+        }
+    }
+
+    private async Task RouteRequestAsync(
+        NetworkStream stream,
+        string path,
+        System.Collections.Specialized.NameValueCollection query,
+        string? rangeHeader,
+        CancellationToken ct)
+    {
+        if (path == "/" || path == "/index.html")
+        {
+            byte[] html = _mobileHtmlProvider();
+            await WriteSimpleResponseAsync(stream, 200, "OK", "text/html; charset=utf-8", html, ct, "Cache-Control: no-cache");
+            return;
+        }
+
+        if (path == "/manifest.json")
+        {
+            const string manifest = """
+            {
+              "name": "WallpaperPNG 手机壁纸工坊",
+              "short_name": "壁纸工坊",
+              "start_url": "/",
+              "display": "standalone",
+              "background_color": "#080a0f",
+              "theme_color": "#080a0f",
+              "icons": [
+                { "src": "/icon.png", "sizes": "256x256", "type": "image/png" }
+              ]
+            }
+            """;
+            await WriteSimpleResponseAsync(stream, 200, "OK", "application/manifest+json; charset=utf-8", Encoding.UTF8.GetBytes(manifest), ct);
+            return;
+        }
+
+        if (path == "/icon.png" || path == "/favicon.ico")
+        {
+            byte[]? icon = _appIconPngProvider?.Invoke();
+            if (icon != null && icon.Length > 0)
+                await WriteSimpleResponseAsync(stream, 200, "OK", "image/png", icon, ct, "Cache-Control: public, max-age=86400");
+            else
+                await WriteSimpleResponseAsync(stream, 404, "Not Found", "text/plain", Array.Empty<byte>(), ct);
+            return;
+        }
+
+        var snap = _snapshotProvider();
+
+        if (path == "/api/wallpapers")
+        {
+            var dto = new
+            {
+                accounts = snap.Accounts,
+                activeAccountId32 = snap.ActiveAccountId32,
+                items = snap.Items.Select(x => new
+                {
+                    id = x.Id,
+                    title = x.Title,
+                    kind = x.Kind.ToString().ToLowerInvariant(),
+                    hasPreview = (!string.IsNullOrEmpty(x.PreviewPath) && File.Exists(x.PreviewPath)) || x.LooseImages.Count > 0 || !string.IsNullOrEmpty(x.PkgPath),
+                    isAnimatedPreview = x.PreviewPath != null && x.PreviewPath.EndsWith(".gif", StringComparison.OrdinalIgnoreCase),
+                    hasPkg = !string.IsNullOrEmpty(x.PkgPath),
+                    hasVideo = !string.IsNullOrEmpty(x.VideoPath),
+                    looseImageCount = x.LooseImages.Count,
+                    totalBytes = x.TotalBytes,
+                    updatedUnixMs = x.UpdatedUnixMs,
+                    tags = x.Tags,
+                    subscribedBy = x.SubscribedByAccountIds,
+                    isLocalProject = x.IsLocalProject,
+                    isExternalDrop = x.IsExternalDrop
+                }).ToList()
+            };
+            byte[] json = JsonSerializer.SerializeToUtf8Bytes(dto, JsonOpts);
+            await WriteSimpleResponseAsync(stream, 200, "OK", "application/json; charset=utf-8", json, ct, "Cache-Control: no-cache");
+            return;
+        }
+
+        string id = query["id"] ?? "";
+        WallpaperItem? item = snap.Items.FirstOrDefault(x => x.Id.Equals(id, StringComparison.OrdinalIgnoreCase));
+        if (item == null)
+        {
+            await WriteSimpleResponseAsync(stream, 404, "Not Found", "text/plain", Encoding.UTF8.GetBytes("Item not found"), ct);
+            return;
+        }
+
+        if (path == "/api/inspect")
+        {
+            var inspected = WallpaperExporter.InspectWallpaper(item);
+            byte[] json = JsonSerializer.SerializeToUtf8Bytes(inspected, JsonOpts);
+            await WriteSimpleResponseAsync(stream, 200, "OK", "application/json; charset=utf-8", json, ct);
+            return;
+        }
+
+        if (path == "/api/preview")
+        {
+            string? file = item.PreviewPath;
+            if ((string.IsNullOrEmpty(file) || !File.Exists(file)) && item.LooseImages.Count > 0)
+                file = item.LooseImages[0];
+
+            if (!string.IsNullOrEmpty(file) && File.Exists(file))
+            {
+                byte[] bytes = await File.ReadAllBytesAsync(file, ct);
+                await WriteSimpleResponseAsync(stream, 200, "OK", GuessImageMime(file), bytes, ct, "Cache-Control: public, max-age=3600");
+                return;
+            }
+
+            if (!string.IsNullOrEmpty(item.PkgPath) && File.Exists(item.PkgPath))
+            {
+                var ins = WallpaperExporter.InspectWallpaper(item);
+                var firstTex = ins.Textures.FirstOrDefault(t => !t.IsVideoTexture);
+                if (firstTex != null)
+                {
+                    await ServeTexAsync(stream, item, firstTex.EntryPath, 420, ct);
+                    return;
+                }
+            }
+
+            await WriteSimpleResponseAsync(stream, 404, "Not Found", "text/plain", Array.Empty<byte>(), ct);
+            return;
+        }
+
+        if (path == "/api/tex")
+        {
+            string entry = query["entry"] ?? "";
+            int maxEdge = int.TryParse(query["max"], out int m) ? m : 1440;
+            await ServeTexAsync(stream, item, entry, maxEdge, ct);
+            return;
+        }
+
+        if (path == "/api/looseimg")
+        {
+            int idx = int.TryParse(query["idx"], out int i) ? i : 0;
+            if (idx >= 0 && idx < item.LooseImages.Count && File.Exists(item.LooseImages[idx]))
+            {
+                byte[] bytes = await File.ReadAllBytesAsync(item.LooseImages[idx], ct);
+                await WriteSimpleResponseAsync(stream, 200, "OK", GuessImageMime(item.LooseImages[idx]), bytes, ct, "Cache-Control: public, max-age=3600");
+                return;
+            }
+            await WriteSimpleResponseAsync(stream, 404, "Not Found", "text/plain", Array.Empty<byte>(), ct);
+            return;
+        }
+
+        if (path == "/api/crop")
+        {
+            string? entry = query["entry"];
+            int looseIdx = int.TryParse(query["loose"], out int li) ? li : -1;
+            double nx = ParseDouble(query["x"], 0.0);
+            double ny = ParseDouble(query["y"], 0.0);
+            double nw = ParseDouble(query["w"], 1.0);
+            double nh = ParseDouble(query["h"], 1.0);
+            bool download = query["dl"] == "1";
+
+            byte[] png = WallpaperExporter.CropWallpaperToPngBytes(item, entry, looseIdx, nx, ny, nw, nh);
+            string safeTitle = WallpaperExporter.SanitizeFileName(item.Title, item.Id);
+            string encodedFileName = Uri.EscapeDataString($"{safeTitle}_手机壁纸.png");
+            string disp = download
+                ? $"Content-Disposition: attachment; filename=\"wallpaper.png\"; filename*=UTF-8''{encodedFileName}"
+                : $"Content-Disposition: inline; filename=\"wallpaper.png\"; filename*=UTF-8''{encodedFileName}";
+
+            await WriteSimpleResponseAsync(stream, 200, "OK", "image/png", png, ct, disp);
+            return;
+        }
+
+        if (path == "/api/video")
+        {
+            if (string.IsNullOrEmpty(item.VideoPath) || !File.Exists(item.VideoPath))
+            {
+                await WriteSimpleResponseAsync(stream, 404, "Not Found", "text/plain", Array.Empty<byte>(), ct);
+                return;
+            }
+
+            string ext = Path.GetExtension(item.VideoPath).ToLowerInvariant();
+            string mime = ext == ".webm" ? "video/webm" : "video/mp4";
+            bool download = query["dl"] == "1";
+            string safeTitle = WallpaperExporter.SanitizeFileName(item.Title, item.Id);
+            string? extraDisp = download
+                ? $"Content-Disposition: attachment; filename=\"wallpaper{ext}\"; filename*=UTF-8''{Uri.EscapeDataString(safeTitle + ext)}"
+                : null;
+
+            await ServeFileRangeAsync(stream, item.VideoPath, mime, rangeHeader, extraDisp, ct);
+            return;
+        }
+
+        if (path == "/api/pkgvideo")
+        {
+            string entry = query["entry"] ?? "";
+            string key = $"{item.Id}|{entry}";
+            byte[]? mp4 = null;
+
+            lock (_videoLock)
+            {
+                if (_cachedPkgVideo.HasValue && _cachedPkgVideo.Value.Key == key)
+                    mp4 = _cachedPkgVideo.Value.Data;
+            }
+
+            if (mp4 == null)
+            {
+                mp4 = WallpaperExporter.ReadEmbeddedVideoBytes(item, entry);
+                if (mp4 != null)
+                {
+                    lock (_videoLock)
+                    {
+                        _cachedPkgVideo = (key, mp4);
+                    }
+                }
+            }
+
+            if (mp4 == null)
+            {
+                await WriteSimpleResponseAsync(stream, 404, "Not Found", "text/plain", Array.Empty<byte>(), ct);
+                return;
+            }
+
+            bool download = query["dl"] == "1";
+            string safeTitle = WallpaperExporter.SanitizeFileName(item.Title, item.Id);
+            string? extraDisp = download
+                ? $"Content-Disposition: attachment; filename=\"wallpaper.mp4\"; filename*=UTF-8''{Uri.EscapeDataString(safeTitle + ".mp4")}"
+                : null;
+
+            await ServeMemoryRangeAsync(stream, mp4, "video/mp4", rangeHeader, extraDisp, ct);
+            return;
+        }
+
+        await WriteSimpleResponseAsync(stream, 404, "Not Found", "text/plain", Encoding.UTF8.GetBytes("Not Found"), ct);
+    }
+
+    private async Task ServeTexAsync(NetworkStream stream, WallpaperItem item, string entry, int maxEdge, CancellationToken ct)
+    {
+        string cacheKey = $"{item.Id}|{entry}|{maxEdge}";
+        if (maxEdge > 0 && maxEdge <= 1600 && _previewCache.TryGetValue(cacheKey, out var cached))
+        {
+            await WriteSimpleResponseAsync(stream, 200, "OK", cached.Mime, cached.Bytes, ct, "Cache-Control: public, max-age=3600");
+            return;
+        }
+
+        byte[] bytes = WallpaperExporter.ReadTexturePreviewBytes(item, entry, maxEdge, out string mime);
+        if (maxEdge > 0 && maxEdge <= 1600)
+        {
+            if (_previewCache.Count > 80) _previewCache.Clear();
+            _previewCache[cacheKey] = (bytes, mime);
+        }
+
+        await WriteSimpleResponseAsync(stream, 200, "OK", mime, bytes, ct, "Cache-Control: public, max-age=3600");
+    }
+
+    private static async Task ServeFileRangeAsync(
+        NetworkStream stream,
+        string filePath,
+        string mime,
+        string? rangeHeader,
+        string? extraHeader,
+        CancellationToken ct)
+    {
+        var fi = new FileInfo(filePath);
+        long total = fi.Length;
+        const int maxChunk = 4 * 1024 * 1024;
+
+        if (!string.IsNullOrEmpty(rangeHeader) && TryParseHttpRange(rangeHeader, total, maxChunk, out long start, out long end))
+        {
+            int len = (int)(end - start + 1);
+            byte[] buf = new byte[len];
+            await using (var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, useAsync: true))
+            {
+                fs.Seek(start, SeekOrigin.Begin);
+                int read = 0;
+                while (read < len)
+                {
+                    int n = await fs.ReadAsync(buf.AsMemory(read, len - read), ct);
+                    if (n <= 0) break;
+                    read += n;
+                }
+            }
+
+            var sb = new StringBuilder();
+            sb.Append($"HTTP/1.1 206 Partial Content\r\n");
+            sb.Append($"Content-Type: {mime}\r\n");
+            sb.Append($"Accept-Ranges: bytes\r\n");
+            sb.Append($"Content-Range: bytes {start}-{end}/{total}\r\n");
+            sb.Append($"Content-Length: {len}\r\n");
+            sb.Append("Access-Control-Allow-Origin: *\r\n");
+            sb.Append("Connection: close\r\n");
+            if (!string.IsNullOrEmpty(extraHeader)) sb.Append(extraHeader).Append("\r\n");
+            sb.Append("\r\n");
+
+            byte[] hdr = Encoding.ASCII.GetBytes(sb.ToString());
+            await stream.WriteAsync(hdr, ct);
+            await stream.WriteAsync(buf, ct);
+            return;
+        }
+
+        var fullHdr = new StringBuilder();
+        fullHdr.Append("HTTP/1.1 200 OK\r\n");
+        fullHdr.Append($"Content-Type: {mime}\r\n");
+        fullHdr.Append("Accept-Ranges: bytes\r\n");
+        fullHdr.Append($"Content-Length: {total}\r\n");
+        fullHdr.Append("Access-Control-Allow-Origin: *\r\n");
+        fullHdr.Append("Connection: close\r\n");
+        if (!string.IsNullOrEmpty(extraHeader)) fullHdr.Append(extraHeader).Append("\r\n");
+        fullHdr.Append("\r\n");
+
+        await stream.WriteAsync(Encoding.ASCII.GetBytes(fullHdr.ToString()), ct);
+        await using var fullFs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, useAsync: true);
+        await fullFs.CopyToAsync(stream, 65536, ct);
+    }
+
+    private static async Task ServeMemoryRangeAsync(
+        NetworkStream stream,
+        byte[] data,
+        string mime,
+        string? rangeHeader,
+        string? extraHeader,
+        CancellationToken ct)
+    {
+        long total = data.Length;
+        const int maxChunk = 4 * 1024 * 1024;
+
+        if (!string.IsNullOrEmpty(rangeHeader) && TryParseHttpRange(rangeHeader, total, maxChunk, out long start, out long end))
+        {
+            int len = (int)(end - start + 1);
+            var sb = new StringBuilder();
+            sb.Append("HTTP/1.1 206 Partial Content\r\n");
+            sb.Append($"Content-Type: {mime}\r\n");
+            sb.Append("Accept-Ranges: bytes\r\n");
+            sb.Append($"Content-Range: bytes {start}-{end}/{total}\r\n");
+            sb.Append($"Content-Length: {len}\r\n");
+            sb.Append("Access-Control-Allow-Origin: *\r\n");
+            sb.Append("Connection: close\r\n");
+            if (!string.IsNullOrEmpty(extraHeader)) sb.Append(extraHeader).Append("\r\n");
+            sb.Append("\r\n");
+
+            await stream.WriteAsync(Encoding.ASCII.GetBytes(sb.ToString()), ct);
+            await stream.WriteAsync(data.AsMemory((int)start, len), ct);
+            return;
+        }
+
+        string extra = $"Accept-Ranges: bytes" + (string.IsNullOrEmpty(extraHeader) ? "" : $"\r\n{extraHeader}");
+        await WriteSimpleResponseAsync(stream, 200, "OK", mime, data, ct, extra);
+    }
+
+    private static async Task WriteSimpleResponseAsync(
+        NetworkStream stream,
+        int status,
+        string reason,
+        string contentType,
+        byte[] body,
+        CancellationToken ct,
+        string? extraHeader = null)
+    {
+        var sb = new StringBuilder();
+        sb.Append($"HTTP/1.1 {status} {reason}\r\n");
+        sb.Append($"Content-Type: {contentType}\r\n");
+        sb.Append($"Content-Length: {body.Length}\r\n");
+        sb.Append("Access-Control-Allow-Origin: *\r\n");
+        sb.Append("Connection: close\r\n");
+        if (!string.IsNullOrEmpty(extraHeader))
+            sb.Append(extraHeader).Append("\r\n");
+        sb.Append("\r\n");
+
+        byte[] hdrBytes = Encoding.ASCII.GetBytes(sb.ToString());
+        await stream.WriteAsync(hdrBytes, ct);
+        if (body.Length > 0)
+            await stream.WriteAsync(body, ct);
+    }
+
+    private static bool TryParseHttpRange(string rangeHeader, long totalLength, int maxChunk, out long start, out long end)
+    {
+        start = 0;
+        end = totalLength - 1;
+        if (totalLength <= 0 || !rangeHeader.StartsWith("bytes=", StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        string spec = rangeHeader[6..].Split(',')[0].Trim();
+        int dash = spec.IndexOf('-');
+        if (dash < 0) return false;
+
+        string sPart = spec[..dash];
+        string ePart = spec[(dash + 1)..];
+
+        if (string.IsNullOrEmpty(sPart))
+        {
+            // Suffix range bytes=-500
+            if (!long.TryParse(ePart, out long suffixLen) || suffixLen <= 0) return false;
+            start = Math.Max(0, totalLength - suffixLen);
+            end = totalLength - 1;
+            return true;
+        }
+
+        if (!long.TryParse(sPart, out start) || start < 0 || start >= totalLength)
+            return false;
+
+        if (!string.IsNullOrEmpty(ePart) && long.TryParse(ePart, out long parsedEnd))
+            end = Math.Min(parsedEnd, totalLength - 1);
+        else
+            end = Math.Min(start + maxChunk - 1, totalLength - 1);
+
+        return end >= start;
+    }
+
+    private static int FindHeaderEnd(byte[] buf, int len)
+    {
+        for (int i = 0; i <= len - 4; i++)
+        {
+            if (buf[i] == '\r' && buf[i + 1] == '\n' && buf[i + 2] == '\r' && buf[i + 3] == '\n')
+                return i;
+        }
+        return -1;
+    }
+
+    private static double ParseDouble(string? s, double defVal) =>
+        double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out double v) ? v : defVal;
+
+    private static string GuessImageMime(string path) => Path.GetExtension(path).ToLowerInvariant() switch
+    {
+        ".png" => "image/png",
+        ".gif" => "image/gif",
+        ".webp" => "image/webp",
+        ".bmp" => "image/bmp",
+        _ => "image/jpeg"
+    };
+
+    public void Dispose() => Stop();
+}

@@ -116,6 +116,60 @@
     margin-top: 1px;
   }
 
+  .ver-tag {
+    padding: 1px 6px;
+    border-radius: 5px;
+    background: rgba(255, 255, 255, 0.07);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    color: var(--text-secondary);
+    font-size: 10.5px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.15s ease;
+  }
+  .ver-tag:hover {
+    background: rgba(255, 255, 255, 0.14);
+    color: #fff;
+  }
+
+  .btn-update-alert {
+    height: 30px;
+    padding: 0 11px;
+    border-radius: 99px;
+    border: 1px solid rgba(251, 191, 36, 0.55);
+    background: linear-gradient(135deg, rgba(245, 158, 11, 0.2), rgba(16, 185, 129, 0.2));
+    color: #fde68a;
+    font-size: 11.5px;
+    font-weight: 700;
+    cursor: pointer;
+    display: none;
+    align-items: center;
+    gap: 5px;
+    box-shadow: 0 0 14px rgba(245, 158, 11, 0.22);
+    white-space: nowrap;
+  }
+  .btn-update-alert.visible {
+    display: inline-flex;
+  }
+  .btn-update-alert:hover {
+    filter: brightness(1.12);
+  }
+
+  .release-notes-box {
+    width: 100%;
+    max-height: 175px;
+    overflow-y: auto;
+    padding: 11px 13px;
+    border-radius: 10px;
+    background: rgba(0, 0, 0, 0.28);
+    border: 1px solid var(--border-subtle);
+    color: #cbd5e1;
+    font-size: 12px;
+    line-height: 1.6;
+    white-space: pre-wrap;
+    user-select: text;
+  }
+
   .search-box {
     position: relative;
     width: 250px;
@@ -995,6 +1049,67 @@
     border-color: rgba(244, 63, 94, 0.5);
   }
 
+  .mobile-modal {
+    position: fixed;
+    inset: 0;
+    background: rgba(5, 7, 12, 0.78);
+    backdrop-filter: blur(10px);
+    z-index: 92;
+    display: none;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .mobile-modal.open {
+    display: flex;
+  }
+
+  .mobile-card {
+    width: 440px;
+    padding: 22px 24px;
+    border-radius: 18px;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-strong);
+    box-shadow: 0 28px 60px rgba(0, 0, 0, 0.65);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 13px;
+  }
+
+  .qr-box {
+    width: 214px;
+    height: 214px;
+    padding: 10px;
+    border-radius: 16px;
+    background: #ffffff;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .qr-box img {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    image-rendering: pixelated;
+    display: block;
+  }
+
+  .pulse-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #34d399;
+    box-shadow: 0 0 8px #10b981;
+    display: none;
+  }
+
+  .pulse-dot.live {
+    display: inline-block;
+  }
+
   @keyframes slideIn {
     from { opacity: 0; transform: translateY(10px); }
     to   { opacity: 1; transform: translateY(0); }
@@ -1015,10 +1130,17 @@
         </svg>
       </div>
       <div>
-        <div class="brand-title">WallpaperPNG Studio</div>
+        <div style="display:flex; align-items:center; gap:6px;">
+          <span class="brand-title">WallpaperPNG Studio</span>
+          <span class="ver-tag" id="verBadge" title="点击检查 GitHub 更新">v2.0.1</span>
+        </div>
         <div class="brand-sub" id="workshopStat">正在扫描 Steam 创意工坊...</div>
       </div>
     </div>
+
+    <button class="btn-update-alert" id="btnUpdateAlert" title="发现 GitHub 新版本，点击一键全自动热更新">
+      🚀 发现新版本
+    </button>
 
     <div class="search-box">
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
@@ -1053,7 +1175,11 @@
       <option value="275">大图画廊</option>
     </select>
 
-    <button class="btn-ghost btn-accent-outline" id="btnImportExt" title="打开任意外部 .pkg / .tex / .mp4 文件（也可直接拖拽进窗口）">
+    <button class="btn-ghost btn-accent-outline" id="btnMobileHub" title="开启局域网手机画廊，扫码即可在 iPhone / 安卓上锁屏模拟裁切并原图存入相册">
+      <span class="pulse-dot" id="mobileLiveDot"></span>
+      📱 手机伴侣
+    </button>
+    <button class="btn-ghost" id="btnImportExt" title="打开任意外部 .pkg / .tex / .mp4 文件（也可直接拖拽进窗口）">
       + 导入 PKG/TEX
     </button>
     <button class="btn-ghost" id="btnAddDir" title="手动添加其它磁盘上的创意工坊 431960 目录">
@@ -1172,6 +1298,76 @@
 <!-- TOAST NOTIFICATIONS -->
 <div class="toast-stack" id="toastStack"></div>
 
+<!-- AUTO HOT-UPDATE MODAL -->
+<div class="mobile-modal" id="updateModal">
+  <div class="mobile-card" style="width:460px; align-items:stretch;">
+    <div style="display:flex; justify-content:space-between; align-items:center;">
+      <div>
+        <div style="font-size:16px; font-weight:700; color:#fff;" id="updTitle">🚀 发现新版本</div>
+        <div style="font-size:12px; color:var(--accent-bright); margin-top:3px;" id="updSubVer">v2.0.1 → v2.1.0</div>
+      </div>
+      <button class="btn-ghost" id="btnCloseUpdateModal" style="padding:0 9px; height:28px;">✕</button>
+    </div>
+
+    <div class="release-notes-box" id="updNotes"></div>
+
+    <div id="updProgressWrap" style="display:none;">
+      <div style="display:flex; justify-content:space-between; font-size:12px; color:#a7f3d0; margin-bottom:4px;">
+        <span id="updProgText">正在下载新版本...</span>
+        <span id="updProgPct">0%</span>
+      </div>
+      <div class="progress-bar-bg" style="margin-top:4px;">
+        <div class="progress-bar-fill" id="updProgFill"></div>
+      </div>
+    </div>
+
+    <div style="display:flex; justify-content:space-between; align-items:center; margin-top:4px;">
+      <button class="link-btn" id="btnOpenReleaseWeb">🌐 查看 GitHub Release 页面</button>
+      <div style="display:flex; gap:8px;">
+        <button class="btn-ghost" id="btnLaterUpdate">稍后提醒</button>
+        <button class="btn-stage primary" id="btnStartHotUpdate" style="flex:none; padding:0 18px;">⚡ 一键全自动更新并重启</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- MOBILE COMPANION QR MODAL -->
+<div class="mobile-modal" id="mobileModal">
+  <div class="mobile-card">
+    <div style="width:100%; display:flex; justify-content:space-between; align-items:center;">
+      <div>
+        <div style="font-size:16px; font-weight:700; color:#fff;">📱 手机无线壁纸工坊</div>
+        <div style="font-size:11.5px; color:var(--text-secondary); margin-top:2px;">iPhone / 安卓同一 Wi-Fi 扫码即用 · 免装 App · 零外网上传</div>
+      </div>
+      <button class="btn-ghost" id="btnCloseMobileModal" style="padding:0 9px; height:28px;">✕</button>
+    </div>
+
+    <div class="qr-box" id="qrSvgBox"></div>
+
+    <label class="opt-label" style="color:#e2e8f0; font-weight:500;">
+      <input type="checkbox" id="chkDirectCurrentItem" />
+      🎯 扫码直达当前选中的这张壁纸（不勾则打开手机完整仓库）
+    </label>
+
+    <div style="width:100%; display:flex; flex-direction:column; gap:7px;">
+      <div style="display:flex; gap:7px; width:100%;">
+        <select id="mobileIpSelect" class="select-ctrl" style="flex:1;"></select>
+        <button class="btn-ghost" id="btnCopyMobileUrl">复制链接</button>
+      </div>
+      <div id="mobileUrlText" style="font-size:11.5px; color:var(--accent-cyan); text-align:center; user-select:text;"></div>
+    </div>
+
+    <div style="font-size:11.5px; color:var(--text-muted); line-height:1.55; background:rgba(255,255,255,0.03); padding:8px 11px; border-radius:9px; border:1px solid var(--border-subtle);">
+      💡 手机扫码后可使用<strong>「锁屏时钟 & 灵动岛模拟器」</strong>自由缩放竖屏构图并无损存入系统相册。若首次开启弹出 Windows 防火墙提示，请勾选“专用网络”并允许。
+    </div>
+
+    <div style="width:100%; display:flex; gap:10px; justify-content:flex-end;">
+      <button class="btn-ghost" id="btnStopMobileServer" style="color:#fda4af; border-color:rgba(244,63,94,0.3);">停止局域网服务</button>
+      <button class="btn-stage primary" id="btnKeepMobileRunning" style="flex:none; padding:0 18px;">后台保持连接</button>
+    </div>
+  </div>
+</div>
+
 <script>
 (() => {
   // ================= RPC BRIDGE =================
@@ -1280,6 +1476,9 @@
   }
 
   function applyLoadedData(data) {
+    if (data.appVersion) {
+      document.getElementById('verBadge').textContent = 'v' + data.appVersion;
+    }
     settings = data.settings || {};
     allItems = data.items || [];
     steamAccounts = data.accounts || [];
@@ -1633,7 +1832,10 @@
         <div class="info-title" title="${escHtml(item.title)}">${escHtml(item.title)}</div>
         <div class="info-subrow">
           <span>${pkgBadge}总大小 ${fmtSize(item.totalBytes)}</span>
-          <button class="link-btn" id="btnOpenSourceDir">📂 打开壁纸原目录</button>
+          <div style="display:flex; gap:10px;">
+            <button class="link-btn" id="btnSendThisToMobile" style="color:#6ee7b7; font-weight:600;">📱 扫码传手机</button>
+            <button class="link-btn" id="btnOpenSourceDir">📂 打开原目录</button>
+          </div>
         </div>
       </div>
 
@@ -1667,6 +1869,10 @@
 
     document.getElementById('btnOpenSourceDir')?.addEventListener('click', () => {
       rpc('openFolder', { path: item.folderPath });
+    });
+
+    document.getElementById('btnSendThisToMobile')?.addEventListener('click', () => {
+      openMobileModal(true);
     });
 
     document.getElementById('heroImg')?.addEventListener('click', (ev) => {
@@ -1906,6 +2112,18 @@
       progCounter.textContent = `${payload.current} / ${payload.total}`;
       progCurrentTitle.textContent = payload.title || '';
       progFill.style.width = `${Math.round((payload.current / Math.max(1, payload.total)) * 100)}%`;
+    } else if (eventName === 'updateDownloadProgress') {
+      const doneMb = (payload.done / (1024 * 1024)).toFixed(1);
+      const total = payload.total || 0;
+      if (total > 0) {
+        const totalMb = (total / (1024 * 1024)).toFixed(1);
+        const pct = Math.min(100, Math.round((payload.done / total) * 100));
+        document.getElementById('updProgText').textContent = `正在下载更新包 (${doneMb} / ${totalMb} MB)...`;
+        document.getElementById('updProgPct').textContent = pct + '%';
+        document.getElementById('updProgFill').style.width = pct + '%';
+      } else {
+        document.getElementById('updProgText').textContent = `已下载 ${doneMb} MB...`;
+      }
     }
   }
 
@@ -2173,6 +2391,8 @@
   window.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && lightbox.classList.contains('open')) {
       closeLightbox();
+    } else if (e.key === 'Escape' && document.getElementById('mobileModal').classList.contains('open')) {
+      document.getElementById('mobileModal').classList.remove('open');
     } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
       e.preventDefault();
       searchInput.focus();
@@ -2180,7 +2400,149 @@
     }
   });
 
-  boot();
+  // ================= MOBILE COMPANION HUB =================
+  const mobileModal = document.getElementById('mobileModal');
+  const qrSvgBox = document.getElementById('qrSvgBox');
+  const mobileIpSelect = document.getElementById('mobileIpSelect');
+  const mobileUrlText = document.getElementById('mobileUrlText');
+  const chkDirectCurrentItem = document.getElementById('chkDirectCurrentItem');
+  const mobileLiveDot = document.getElementById('mobileLiveDot');
+  let currentMobileUrl = '';
+
+  async function openMobileModal(directCurrent = false) {
+    chkDirectCurrentItem.checked = !!directCurrent && !!activeId;
+    mobileModal.classList.add('open');
+    qrSvgBox.innerHTML = '<span style="color:#64748b;font-size:12px;">正在开启服务...</span>';
+    await refreshMobileQr(null);
+  }
+
+  async function refreshMobileQr(preferredIp) {
+    try {
+      const openId = chkDirectCurrentItem.checked && activeId ? activeId : null;
+      const res = await rpc('startMobileServer', { ip: preferredIp, openId });
+      mobileLiveDot.classList.toggle('live', !!res.running);
+      currentMobileUrl = res.url || '';
+      qrSvgBox.innerHTML = res.qrDataUrl ? `<img src="${res.qrDataUrl}" alt="QR Code" />` : '';
+      mobileUrlText.textContent = currentMobileUrl;
+
+      if (res.ips && res.ips.length > 0) {
+        mobileIpSelect.innerHTML = res.ips.map(x =>
+          `<option value="${escHtml(x.ip)}" ${x.ip === res.selectedIp ? 'selected' : ''}>${escHtml(x.label)}</option>`
+        ).join('');
+      }
+    } catch (err) {
+      showToast('开启手机服务失败: ' + err.message, null, true);
+      mobileModal.classList.remove('open');
+    }
+  }
+
+  document.getElementById('btnMobileHub').addEventListener('click', () => openMobileModal(false));
+  document.getElementById('btnCloseMobileModal').addEventListener('click', () => mobileModal.classList.remove('open'));
+  document.getElementById('btnKeepMobileRunning').addEventListener('click', () => mobileModal.classList.remove('open'));
+  mobileModal.addEventListener('click', (e) => {
+    if (e.target === mobileModal) mobileModal.classList.remove('open');
+  });
+
+  chkDirectCurrentItem.addEventListener('change', () => refreshMobileQr(mobileIpSelect.value));
+  mobileIpSelect.addEventListener('change', () => refreshMobileQr(mobileIpSelect.value));
+
+  document.getElementById('btnCopyMobileUrl').addEventListener('click', async () => {
+    if (!currentMobileUrl) return;
+    await rpc('copyTextToClipboard', { text: currentMobileUrl });
+    showToast('已复制局域网访问链接: ' + currentMobileUrl);
+  });
+
+  document.getElementById('btnStopMobileServer').addEventListener('click', async () => {
+    await rpc('stopMobileServer');
+    mobileLiveDot.classList.remove('live');
+    mobileModal.classList.remove('open');
+    showToast('局域网手机连接服务已关闭');
+  });
+
+  // ================= GITHUB AUTO HOT-UPDATER =================
+  let latestUpdateInfo = null;
+  const updateModal = document.getElementById('updateModal');
+  const btnUpdateAlert = document.getElementById('btnUpdateAlert');
+  const verBadge = document.getElementById('verBadge');
+
+  async function checkGithubUpdate(isManualClick = false) {
+    if (isManualClick) {
+      showToast('正在连接 GitHub 检查最新版本...');
+    }
+    try {
+      const info = await rpc('checkUpdate');
+      latestUpdateInfo = info;
+      if (info.hasUpdate) {
+        btnUpdateAlert.textContent = `🚀 新版 ${info.latestVersion} · 点击更新`;
+        btnUpdateAlert.classList.add('visible');
+        if (isManualClick) openUpdateModal();
+      } else if (isManualClick) {
+        showToast(`当前已是最新版本 (v${info.currentVersion})`);
+      }
+    } catch (err) {
+      if (isManualClick) {
+        showToast('检查更新失败（请确认网络可访问 GitHub）: ' + err.message, null, true);
+      }
+    }
+  }
+
+  function openUpdateModal() {
+    if (!latestUpdateInfo) return;
+    document.getElementById('updTitle').textContent = `🚀 发现新版本: ${latestUpdateInfo.releaseTitle}`;
+    const sizeLabel = latestUpdateInfo.assetSizeBytes > 0 ? ` · 更新包 ${fmtSize(latestUpdateInfo.assetSizeBytes)}` : '';
+    document.getElementById('updSubVer').textContent = `v${latestUpdateInfo.currentVersion}  →  ${latestUpdateInfo.latestVersion}${sizeLabel}`;
+    document.getElementById('updNotes').textContent = latestUpdateInfo.releaseNotes || '';
+    document.getElementById('updProgressWrap').style.display = 'none';
+    const btnHot = document.getElementById('btnStartHotUpdate');
+    btnHot.disabled = false;
+    btnHot.textContent = latestUpdateInfo.downloadUrl ? '⚡ 一键全自动更新并重启' : '🌐 前往 GitHub 下载新版';
+    updateModal.classList.add('open');
+  }
+
+  verBadge.addEventListener('click', () => checkGithubUpdate(true));
+  btnUpdateAlert.addEventListener('click', openUpdateModal);
+  document.getElementById('btnCloseUpdateModal').addEventListener('click', () => updateModal.classList.remove('open'));
+  document.getElementById('btnLaterUpdate').addEventListener('click', () => updateModal.classList.remove('open'));
+
+  document.getElementById('btnOpenReleaseWeb').addEventListener('click', () => {
+    if (latestUpdateInfo?.htmlUrl) {
+      rpc('openExternalUrl', { url: latestUpdateInfo.htmlUrl });
+    }
+  });
+
+  document.getElementById('btnStartHotUpdate').addEventListener('click', async (ev) => {
+    if (!latestUpdateInfo) return;
+    if (!latestUpdateInfo.downloadUrl) {
+      rpc('openExternalUrl', { url: latestUpdateInfo.htmlUrl });
+      return;
+    }
+
+    const btn = ev.currentTarget;
+    btn.disabled = true;
+    btn.textContent = '⏳ 正在自动升级...';
+    document.getElementById('updProgressWrap').style.display = 'block';
+    document.getElementById('updProgFill').style.width = '3%';
+    document.getElementById('updProgText').textContent = '正在连接 GitHub 下载更新包...';
+
+    try {
+      await rpc('performHotUpdate', {
+        downloadUrl: latestUpdateInfo.downloadUrl,
+        expectedSize: latestUpdateInfo.assetSizeBytes || 0
+      });
+      document.getElementById('updProgText').textContent = '✅ 校验通过，正在无感替换并自动重启...';
+      document.getElementById('updProgPct').textContent = '100%';
+      document.getElementById('updProgFill').style.width = '100%';
+    } catch (err) {
+      btn.disabled = false;
+      btn.textContent = '⚡ 重试自动更新';
+      showToast('自动下载失败，也可点左下角打开网页手动下载: ' + err.message, null, true);
+    }
+  });
+
+  boot().then(() => {
+    // Silent background check 1.8s after startup
+    setTimeout(() => checkGithubUpdate(false), 1800);
+  });
 })();
 </script>
 </body>

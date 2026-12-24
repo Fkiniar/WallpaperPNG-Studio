@@ -1,3 +1,5 @@
+using SixLabors.ImageSharp.Processing;
+
 namespace RePKGStudio.Core;
 
 public static class WallpaperExporter
@@ -393,6 +395,59 @@ public static class WallpaperExporter
         }
 
         return res;
+    }
+
+    public static byte[] CropWallpaperToPngBytes(
+        WallpaperItem item,
+        string? entryPath,
+        int looseIdx,
+        double normX,
+        double normY,
+        double normW,
+        double normH)
+    {
+        byte[] fullBytes;
+        if (!string.IsNullOrEmpty(entryPath) && !string.IsNullOrEmpty(item.PkgPath) && File.Exists(item.PkgPath))
+        {
+            fullBytes = ReadTexturePreviewBytes(item, entryPath, maxEdge: 0, out _);
+        }
+        else if (looseIdx >= 0 && looseIdx < item.LooseImages.Count && File.Exists(item.LooseImages[looseIdx]))
+        {
+            fullBytes = File.ReadAllBytes(item.LooseImages[looseIdx]);
+        }
+        else if (!string.IsNullOrEmpty(item.PreviewPath) && File.Exists(item.PreviewPath))
+        {
+            fullBytes = File.ReadAllBytes(item.PreviewPath);
+        }
+        else
+        {
+            throw new FileNotFoundException("找不到可裁切的壁纸图像源。");
+        }
+
+        bool isFullImage = normX <= 0.001 && normY <= 0.001 && normW >= 0.998 && normH >= 0.998;
+        using var img = SixLabors.ImageSharp.Image.Load<SixLabors.ImageSharp.PixelFormats.Rgba32>(fullBytes);
+
+        if (!isFullImage)
+        {
+            double cx = Math.Clamp(normX, 0.0, 0.98);
+            double cy = Math.Clamp(normY, 0.0, 0.98);
+            double cw = Math.Clamp(normW, 0.02, 1.0 - cx);
+            double ch = Math.Clamp(normH, 0.02, 1.0 - cy);
+
+            int px = Math.Clamp((int)Math.Round(cx * img.Width), 0, img.Width - 1);
+            int py = Math.Clamp((int)Math.Round(cy * img.Height), 0, img.Height - 1);
+            int pw = Math.Clamp((int)Math.Round(cw * img.Width), 1, img.Width - px);
+            int ph = Math.Clamp((int)Math.Round(ch * img.Height), 1, img.Height - py);
+
+            img.Mutate(ctx => ctx.Crop(new SixLabors.ImageSharp.Rectangle(px, py, pw, ph)));
+        }
+
+        using var outMs = new MemoryStream(Math.Max(65536, fullBytes.Length / 2));
+        img.Save(outMs, new SixLabors.ImageSharp.Formats.Png.PngEncoder
+        {
+            CompressionLevel = SixLabors.ImageSharp.Formats.Png.PngCompressionLevel.Level4
+        });
+        return outMs.ToArray();
     }
 
     public static string SaveDataUrlPng(string outputDir, string title, string base64Png)

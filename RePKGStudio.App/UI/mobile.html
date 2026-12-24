@@ -1,0 +1,1139 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+<meta name="theme-color" content="#080a0f" />
+<link rel="manifest" href="/manifest.json" />
+<link rel="apple-touch-icon" href="/icon.png" />
+<title>WallpaperPNG 手机工坊</title>
+<style>
+  :root {
+    --bg: #080a0f;
+    --surface: #111520;
+    --card: #151a27;
+    --border: rgba(255, 255, 255, 0.09);
+    --text: #f1f5f9;
+    --muted: #94a3b8;
+    --accent: #10b981;
+    --accent2: #2dd4bf;
+    --safe-top: env(safe-area-inset-top, 0px);
+    --safe-bot: env(safe-area-inset-bottom, 0px);
+  }
+
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  html, body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang SC", "MiSans", "HarmonyOS Sans SC", system-ui, sans-serif;
+    min-height: 100%;
+    overflow-x: hidden;
+  }
+
+  /* ================= STICKY MOBILE HEADER ================= */
+  .m-header {
+    position: sticky;
+    top: 0;
+    z-index: 30;
+    padding: calc(var(--safe-top) + 10px) 14px 10px;
+    background: rgba(8, 10, 15, 0.86);
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+    border-bottom: 1px solid var(--border);
+  }
+
+  .m-title-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+
+  .m-brand {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 16px;
+    font-weight: 700;
+    letter-spacing: 0.2px;
+  }
+
+  .m-brand img {
+    width: 26px;
+    height: 26px;
+    border-radius: 7px;
+  }
+
+  .scope-select {
+    height: 30px;
+    max-width: 165px;
+    padding: 0 8px;
+    border-radius: 8px;
+    border: 1px solid rgba(16, 185, 129, 0.38);
+    background: rgba(16, 185, 129, 0.1);
+    color: #a7f3d0;
+    font-size: 11.5px;
+    font-weight: 600;
+    outline: none;
+  }
+
+  .m-search-row {
+    display: flex;
+    gap: 8px;
+    margin-top: 10px;
+  }
+
+  .m-search {
+    flex: 1;
+    height: 36px;
+    padding: 0 12px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: rgba(255, 255, 255, 0.05);
+    color: var(--text);
+    font-size: 13.5px;
+    outline: none;
+  }
+
+  .m-pills {
+    display: flex;
+    gap: 6px;
+    margin-top: 9px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .m-pills::-webkit-scrollbar { display: none; }
+
+  .m-pill {
+    padding: 5px 12px;
+    border-radius: 99px;
+    border: 1px solid var(--border);
+    background: rgba(255, 255, 255, 0.04);
+    color: var(--muted);
+    font-size: 12px;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+
+  .m-pill.active {
+    background: rgba(16, 185, 129, 0.18);
+    border-color: rgba(52, 211, 153, 0.5);
+    color: #6ee7b7;
+  }
+
+  /* ================= 2-COLUMN POSTER GRID ================= */
+  .m-grid {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 11px;
+    padding: 12px 13px calc(var(--safe-bot) + 28px);
+  }
+
+  @media (min-width: 640px) {
+    .m-grid { grid-template-columns: repeat(3, 1fr); }
+  }
+
+  .m-card {
+    position: relative;
+    border-radius: 13px;
+    overflow: hidden;
+    background: var(--card);
+    border: 1px solid var(--border);
+    aspect-ratio: 1 / 0.94;
+  }
+
+  .m-card img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
+
+  .m-badge {
+    position: absolute;
+    top: 7px;
+    right: 7px;
+    padding: 2px 6px;
+    border-radius: 6px;
+    background: rgba(8, 10, 15, 0.74);
+    backdrop-filter: blur(6px);
+    font-size: 10px;
+    font-weight: 700;
+    color: #38bdf8;
+  }
+  .m-badge.video { color: #fbbf24; }
+
+  .m-card-foot {
+    position: absolute;
+    inset: auto 0 0 0;
+    padding: 22px 9px 8px;
+    background: linear-gradient(to top, rgba(6, 8, 13, 0.95), rgba(6, 8, 13, 0.6) 58%, transparent);
+  }
+
+  .m-card-title {
+    font-size: 12px;
+    font-weight: 600;
+    color: #f8fafc;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* ================= FULL-SCREEN LOCK SCREEN STUDIO ================= */
+  .studio-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 60;
+    background: #06080c;
+    display: none;
+    flex-direction: column;
+    padding-top: var(--safe-top);
+    padding-bottom: var(--safe-bot);
+  }
+
+  .studio-overlay.open {
+    display: flex;
+  }
+
+  .studio-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 10px 14px 6px;
+    gap: 8px;
+  }
+
+  .btn-back {
+    padding: 6px 12px;
+    border-radius: 9px;
+    border: 1px solid var(--border);
+    background: rgba(255, 255, 255, 0.06);
+    color: var(--text);
+    font-size: 13px;
+    font-weight: 600;
+  }
+
+  .ratio-bar {
+    display: flex;
+    gap: 5px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .ratio-bar::-webkit-scrollbar { display: none; }
+
+  .ratio-btn {
+    padding: 5px 10px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: rgba(255, 255, 255, 0.04);
+    color: var(--muted);
+    font-size: 11.5px;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+
+  .ratio-btn.active {
+    background: rgba(16, 185, 129, 0.2);
+    border-color: #34d399;
+    color: #fff;
+  }
+
+  .stage-area {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 6px 18px;
+    position: relative;
+    overflow: hidden;
+  }
+
+  /* Realistic Phone Frame Mockup */
+  .phone-mockup {
+    position: relative;
+    overflow: hidden;
+    border-radius: 30px;
+    border: 2.5px solid rgba(255, 255, 255, 0.22);
+    box-shadow: 0 18px 50px rgba(0, 0, 0, 0.75);
+    background: #0d1017;
+    touch-action: none;
+    user-select: none;
+  }
+
+  .phone-mockup.raw-mode {
+    border-radius: 14px;
+  }
+
+  .crop-img {
+    position: absolute;
+    top: 0;
+    left: 0;
+    transform-origin: 0 0;
+    pointer-events: none;
+    user-select: none;
+    -webkit-user-drag: none;
+  }
+
+  .crop-video {
+    position: absolute;
+    top: 0;
+    left: 0;
+    pointer-events: none;
+  }
+
+  /* Simulated iOS Lock Screen UI Overlay */
+  .lockscreen-ui {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: space-between;
+    padding: 12px 16px 10px;
+    transition: opacity 0.2s ease;
+  }
+
+  .lockscreen-ui.hidden {
+    opacity: 0;
+  }
+
+  .dynamic-island {
+    width: 76px;
+    height: 20px;
+    border-radius: 99px;
+    background: #000;
+    box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.08);
+  }
+
+  .lock-clock-wrap {
+    margin-top: 14px;
+    text-align: center;
+    text-shadow: 0 2px 16px rgba(0, 0, 0, 0.45);
+  }
+
+  .lock-date {
+    font-size: 12px;
+    font-weight: 600;
+    color: rgba(255, 255, 255, 0.88);
+    letter-spacing: 0.4px;
+  }
+
+  .lock-time {
+    font-size: 52px;
+    font-weight: 700;
+    line-height: 1.05;
+    letter-spacing: -1px;
+    color: rgba(255, 255, 255, 0.94);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .lock-bottom {
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 12px;
+  }
+
+  .lock-shortcuts {
+    width: 100%;
+    display: flex;
+    justify-content: space-between;
+    padding: 0 8px;
+  }
+
+  .lock-circle {
+    width: 32px;
+    height: 32px;
+    border-radius: 50%;
+    background: rgba(20, 24, 32, 0.52);
+    backdrop-filter: blur(8px);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 13px;
+  }
+
+  .home-bar {
+    width: 36%;
+    height: 4px;
+    border-radius: 99px;
+    background: rgba(255, 255, 255, 0.8);
+  }
+
+  .studio-controls {
+    padding: 8px 16px 14px;
+    background: rgba(15, 19, 28, 0.96);
+    border-top: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+  }
+
+  .layer-strip {
+    display: flex;
+    gap: 6px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .layer-strip::-webkit-scrollbar { display: none; }
+
+  .layer-chip {
+    padding: 4px 10px;
+    border-radius: 7px;
+    border: 1px solid var(--border);
+    background: rgba(255, 255, 255, 0.04);
+    color: var(--muted);
+    font-size: 11.5px;
+    white-space: nowrap;
+  }
+
+  .layer-chip.active {
+    border-color: #fcd34d;
+    background: rgba(245, 158, 11, 0.16);
+    color: #fde68a;
+    font-weight: 600;
+  }
+
+  .slider-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 12px;
+    color: var(--muted);
+  }
+
+  .slider-row input[type="range"] {
+    flex: 1;
+    accent-color: var(--accent);
+  }
+
+  .studio-cta-row {
+    display: flex;
+    gap: 8px;
+  }
+
+  .btn-primary {
+    flex: 1;
+    height: 44px;
+    border-radius: 12px;
+    border: none;
+    background: linear-gradient(135deg, #10b981, #0d9488);
+    color: #fff;
+    font-size: 14.5px;
+    font-weight: 700;
+    box-shadow: 0 6px 20px rgba(16, 185, 129, 0.35);
+  }
+
+  .btn-secondary {
+    height: 44px;
+    padding: 0 13px;
+    border-radius: 12px;
+    border: 1px solid var(--border);
+    background: rgba(255, 255, 255, 0.06);
+    color: var(--text);
+    font-size: 13px;
+    font-weight: 600;
+  }
+
+  /* ================= RESULT SAVE SHEET (FOR WECHAT / SAFARI LONG PRESS & SHARE) ================= */
+  .save-sheet {
+    position: fixed;
+    inset: 0;
+    z-index: 80;
+    background: rgba(4, 6, 10, 0.92);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    display: none;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+    gap: 12px;
+  }
+
+  .save-sheet.open {
+    display: flex;
+  }
+
+  .save-preview-img {
+    max-width: 78vw;
+    max-height: 58vh;
+    border-radius: 16px;
+    border: 1.5px solid rgba(255, 255, 255, 0.2);
+    box-shadow: 0 18px 45px rgba(0, 0, 0, 0.7);
+    /* Must allow default touch callout so iOS/WeChat long-press "Save to Photos" works! */
+    -webkit-touch-callout: default;
+    user-select: auto;
+  }
+
+  .save-tip {
+    font-size: 12.5px;
+    color: #a7f3d0;
+    text-align: center;
+    line-height: 1.5;
+    max-width: 320px;
+  }
+
+  .save-actions {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    width: 100%;
+    max-width: 310px;
+  }
+</style>
+</head>
+<body>
+
+<!-- MOBILE GALLERY HEADER -->
+<header class="m-header">
+  <div class="m-title-row">
+    <div class="m-brand">
+      <img src="/icon.png" alt="" onerror="this.style.display='none'" />
+      <span>WallpaperPNG 手机端</span>
+    </div>
+    <select id="scopeSelect" class="scope-select"></select>
+  </div>
+
+  <div class="m-search-row">
+    <input id="searchInput" class="m-search" type="search" placeholder="搜索壁纸名称或标签..." />
+  </div>
+
+  <div class="m-pills" id="filterPills">
+    <button class="m-pill active" data-filter="all">全部 <span id="cAll">0</span></button>
+    <button class="m-pill" data-filter="scene">场景合成 <span id="cScene">0</span></button>
+    <button class="m-pill" data-filter="video">动态视频 <span id="cVideo">0</span></button>
+  </div>
+</header>
+
+<main class="m-grid" id="grid"></main>
+
+<!-- FULL-SCREEN LOCK SCREEN CROPPER STUDIO -->
+<div class="studio-overlay" id="studio">
+  <div class="studio-top">
+    <button class="btn-back" id="btnCloseStudio">← 返回图库</button>
+    <div class="ratio-bar" id="ratioBar">
+      <button class="ratio-btn active" data-ratio="0.4615">全面屏 9:19.5</button>
+      <button class="ratio-btn" data-ratio="0.5625">标准 9:16</button>
+      <button class="ratio-btn" data-ratio="0.75">平板 3:4</button>
+      <button class="ratio-btn" data-ratio="0">横屏原图</button>
+    </div>
+  </div>
+
+  <div class="stage-area" id="stageArea">
+    <div class="phone-mockup" id="phoneMockup">
+      <img id="cropImg" class="crop-img" src="" alt="" style="display:none;" />
+      <video id="cropVideo" class="crop-video" playsinline webkit-playsinline muted loop crossorigin="anonymous" style="display:none;"></video>
+
+      <div class="lockscreen-ui" id="lockUi">
+        <div style="display:flex; flex-direction:column; align-items:center;">
+          <div class="dynamic-island"></div>
+          <div class="lock-clock-wrap">
+            <div class="lock-date" id="lockDate">12月16日 星期三</div>
+            <div class="lock-time" id="lockTime">09:41</div>
+          </div>
+        </div>
+        <div class="lock-bottom">
+          <div class="lock-shortcuts">
+            <div class="lock-circle">🔦</div>
+            <div class="lock-circle">📷</div>
+          </div>
+          <div class="home-bar"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="studio-controls">
+    <div style="font-size:11.5px; color:var(--muted); text-align:center;" id="gestureHint">
+      👆 单指拖动避开锁屏时钟 · 双指捏合或拉滑块缩放构图
+    </div>
+
+    <div class="layer-strip" id="layerStrip"></div>
+
+    <!-- Video timeline scrubber (only shown for video wallpapers) -->
+    <div class="slider-row" id="videoScrubRow" style="display:none;">
+      <span>🎬 选帧</span>
+      <input type="range" id="videoScrubber" min="0" max="100" value="10" step="0.1" />
+      <button class="ratio-btn" id="btnTogglePlay">暂停</button>
+    </div>
+
+    <div class="slider-row" id="zoomRow">
+      <span>🔍 缩放</span>
+      <input type="range" id="zoomSlider" min="1" max="3.5" value="1" step="0.02" />
+      <button class="ratio-btn active" id="btnToggleLockUi">👁️ 锁屏UI</button>
+    </div>
+
+    <div class="studio-cta-row">
+      <button class="btn-primary" id="btnGenerateSave">✨ 生成无损壁纸并存相册</button>
+      <button class="btn-secondary" id="btnDownloadMp4" style="display:none;">🎬 存MP4</button>
+    </div>
+  </div>
+</div>
+
+<!-- FINAL SAVE / SHARE SHEET -->
+<div class="save-sheet" id="saveSheet">
+  <img id="finalResultImg" class="save-preview-img" src="" alt="Cropped Wallpaper" />
+  <div class="save-tip" id="saveTip">
+    ✅ 无损高清壁纸已就绪！<br/>
+    <strong>iPhone / 微信内可直接「长按上方图片 → 添加到照片」</strong>，或点下方按钮一键分享存入相册：
+  </div>
+  <div class="save-actions">
+    <button class="btn-primary" id="btnNativeShare">📲 调用系统分享 → 存储图像</button>
+    <a id="btnDirectDownload" class="btn-secondary" style="display:flex; align-items:center; justify-content:center; text-decoration:none;" download>
+      ⬇️ 直接下载 PNG 原文件
+    </a>
+    <button class="btn-secondary" id="btnCloseSaveSheet">返回继续调整构图</button>
+  </div>
+</div>
+
+<script>
+(() => {
+  let allItems = [];
+  let accounts = [];
+  let activeScope = 'all';
+  let currentFilter = 'all';
+  let searchQuery = '';
+
+  // Studio crop state
+  let curItem = null;
+  let curInspect = null;
+  let curSource = null; // { kind: 'tex'|'loose'|'video'|'pkgvideo', entry, idx }
+  let targetRatio = 9 / 19.5; // 0 = raw original aspect
+  let naturalW = 1920, naturalH = 1080;
+  let zoom = 1.0;
+  let panU = 0.5, panV = 0.5; // [0..1] normalized pan center
+  let showLockUi = true;
+  let currentBlobForShare = null;
+  let currentFilename = 'wallpaper.png';
+
+  const grid = document.getElementById('grid');
+  const scopeSelect = document.getElementById('scopeSelect');
+  const studio = document.getElementById('studio');
+  const stageArea = document.getElementById('stageArea');
+  const phoneMockup = document.getElementById('phoneMockup');
+  const cropImg = document.getElementById('cropImg');
+  const cropVideo = document.getElementById('cropVideo');
+  const lockUi = document.getElementById('lockUi');
+  const zoomSlider = document.getElementById('zoomSlider');
+  const videoScrubRow = document.getElementById('videoScrubRow');
+  const videoScrubber = document.getElementById('videoScrubber');
+  const btnTogglePlay = document.getElementById('btnTogglePlay');
+  const btnDownloadMp4 = document.getElementById('btnDownloadMp4');
+
+  function esc(s) {
+    return String(s ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+  }
+
+  // Live Lock Screen clock
+  function refreshClock() {
+    const now = new Date();
+    const hh = String(now.getHours()).padStart(2, '0');
+    const mm = String(now.getMinutes()).padStart(2, '0');
+    const days = ['星期日','星期一','星期二','星期三','星期四','星期五','星期六'];
+    document.getElementById('lockTime').textContent = `${hh}:${mm}`;
+    document.getElementById('lockDate').textContent = `${now.getMonth() + 1}月${now.getDate()}日 ${days[now.getDay()]}`;
+  }
+  refreshClock();
+
+  async function init() {
+    try {
+      const r = await fetch('/api/wallpapers');
+      const data = await r.json();
+      allItems = data.items || [];
+      accounts = data.accounts || [];
+
+      let opts = '';
+      accounts.forEach(a => {
+        opts += `<option value="acc:${esc(a.accountId32)}">${a.isActive ? '当前订阅: ' : ''}${esc(a.personaName)} (${a.subscribedCount})</option>`;
+      });
+      opts += `<option value="all">全部缓存 (${allItems.length})</option>`;
+      scopeSelect.innerHTML = opts;
+
+      if (data.activeAccountId32 && accounts.some(a => a.accountId32 === data.activeAccountId32 && a.subscribedCount > 0)) {
+        activeScope = 'acc:' + data.activeAccountId32;
+      } else if (accounts.length > 0 && accounts[0].subscribedCount > 0) {
+        activeScope = 'acc:' + accounts[0].accountId32;
+      }
+      scopeSelect.value = activeScope;
+
+      renderGallery();
+
+      // Check if QR code requested opening a specific wallpaper immediately (?open=<id>)
+      const params = new URLSearchParams(location.search);
+      const openId = params.get('open');
+      if (openId) {
+        const target = allItems.find(x => x.id === openId);
+        if (target) openStudio(target);
+      }
+    } catch (e) {
+      grid.innerHTML = `<div style="grid-column:1/-1;padding:40px;text-align:center;color:var(--muted);">连接电脑服务失败: ${esc(e.message)}</div>`;
+    }
+  }
+
+  function inScope(item) {
+    if (item.isExternalDrop || item.isLocalProject || activeScope === 'all') return true;
+    if (activeScope.startsWith('acc:')) {
+      const id32 = activeScope.slice(4);
+      return Array.isArray(item.subscribedBy) && item.subscribedBy.includes(id32);
+    }
+    return true;
+  }
+
+  function renderGallery() {
+    const scoped = allItems.filter(inScope);
+    document.getElementById('cAll').textContent = scoped.length;
+    document.getElementById('cScene').textContent = scoped.filter(x => x.kind === 'scene').length;
+    document.getElementById('cVideo').textContent = scoped.filter(x => x.kind === 'video').length;
+
+    const q = searchQuery.trim().toLowerCase();
+    const list = scoped.filter(x => {
+      if (currentFilter !== 'all' && x.kind !== currentFilter) return false;
+      if (!q) return true;
+      return x.title.toLowerCase().includes(q) || x.id.toLowerCase().includes(q)
+        || (x.tags && x.tags.some(t => t.toLowerCase().includes(q)));
+    });
+
+    if (list.length === 0) {
+      grid.innerHTML = `<div style="grid-column:1/-1;padding:50px 20px;text-align:center;color:var(--muted);">没有匹配的壁纸</div>`;
+      return;
+    }
+
+    const frag = document.createDocumentFragment();
+    list.forEach(item => {
+      const el = document.createElement('div');
+      el.className = 'm-card';
+      const badge = item.kind === 'video' ? 'MP4 视频' : 'PKG 场景';
+      el.innerHTML = `
+        <img loading="lazy" src="/api/preview?id=${encodeURIComponent(item.id)}" alt="" />
+        <span class="m-badge ${item.kind === 'video' ? 'video' : ''}">${badge}</span>
+        <div class="m-card-foot">
+          <div class="m-card-title">${esc(item.title)}</div>
+        </div>
+      `;
+      el.addEventListener('click', () => openStudio(item));
+      frag.appendChild(el);
+    });
+    grid.innerHTML = '';
+    grid.appendChild(frag);
+  }
+
+  // ================= LOCK SCREEN CROP STUDIO =================
+  async function openStudio(item) {
+    curItem = item;
+    studio.classList.add('open');
+    document.body.style.overflow = 'hidden';
+
+    const r = await fetch(`/api/inspect?id=${encodeURIComponent(item.id)}`);
+    curInspect = await r.json();
+
+    const textures = curInspect.textures || [];
+    const mainList = textures.filter(t => t.isRecommendedMain);
+    const strip = document.getElementById('layerStrip');
+    strip.innerHTML = '';
+
+    const candidates = [];
+    (mainList.length > 0 ? mainList : textures).slice(0, 8).forEach(t => {
+      candidates.push({
+        label: t.isComposite ? '🌟 完整合成' : t.displayName,
+        kind: t.isVideoTexture ? 'pkgvideo' : 'tex',
+        entry: t.entryPath,
+        w: t.imageWidth,
+        h: t.imageHeight
+      });
+    });
+
+    if (candidates.length === 0 && curInspect.directVideoPath) {
+      candidates.push({ label: '🎬 原生高清视频', kind: 'video', entry: '' });
+    } else if (candidates.length === 0 && curInspect.looseImages?.length > 0) {
+      curInspect.looseImages.forEach((_, idx) => {
+        candidates.push({ label: `图片 ${idx + 1}`, kind: 'loose', idx });
+      });
+    } else if (candidates.length === 0) {
+      candidates.push({ label: '封面图', kind: 'preview' });
+    }
+
+    candidates.forEach((cand, i) => {
+      const btn = document.createElement('button');
+      btn.className = 'layer-chip' + (i === 0 ? ' active' : '');
+      btn.textContent = cand.label;
+      btn.addEventListener('click', () => {
+        strip.querySelectorAll('.layer-chip').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        loadCandidateOnStage(cand);
+      });
+      strip.appendChild(btn);
+    });
+
+    strip.style.display = candidates.length > 1 ? 'flex' : 'none';
+    loadCandidateOnStage(candidates[0]);
+  }
+
+  function loadCandidateOnStage(cand) {
+    curSource = cand;
+    zoom = 1.0;
+    panU = 0.5;
+    panV = 0.5;
+    zoomSlider.value = '1';
+
+    cropVideo.pause();
+    cropVideo.removeAttribute('src');
+
+    if (cand.kind === 'video' || cand.kind === 'pkgvideo') {
+      cropImg.style.display = 'none';
+      cropVideo.style.display = 'block';
+      videoScrubRow.style.display = 'flex';
+      btnDownloadMp4.style.display = 'inline-block';
+
+      const vUrl = cand.kind === 'video'
+        ? `/api/video?id=${encodeURIComponent(curItem.id)}`
+        : `/api/pkgvideo?id=${encodeURIComponent(curItem.id)}&entry=${encodeURIComponent(cand.entry)}`;
+      cropVideo.src = vUrl;
+      cropVideo.play().then(() => { btnTogglePlay.textContent = '暂停'; }).catch(() => { btnTogglePlay.textContent = '播放'; });
+
+      cropVideo.onloadedmetadata = () => {
+        naturalW = cropVideo.videoWidth || 1920;
+        naturalH = cropVideo.videoHeight || 1080;
+        layoutMockupAndCrop();
+      };
+    } else {
+      cropVideo.style.display = 'none';
+      cropImg.style.display = 'block';
+      videoScrubRow.style.display = 'none';
+      btnDownloadMp4.style.display = 'none';
+
+      let imgUrl = `/api/preview?id=${encodeURIComponent(curItem.id)}`;
+      if (cand.kind === 'tex') {
+        imgUrl = `/api/tex?id=${encodeURIComponent(curItem.id)}&entry=${encodeURIComponent(cand.entry)}&max=1600`;
+      } else if (cand.kind === 'loose') {
+        imgUrl = `/api/looseimg?id=${encodeURIComponent(curItem.id)}&idx=${cand.idx || 0}`;
+      }
+
+      cropImg.onload = () => {
+        naturalW = cand.w || cropImg.naturalWidth || 1920;
+        naturalH = cand.h || cropImg.naturalHeight || 1080;
+        layoutMockupAndCrop();
+      };
+      cropImg.src = imgUrl;
+    }
+  }
+
+  function computeNormalizedCrop() {
+    if (targetRatio <= 0) {
+      return { nx: 0, ny: 0, nw: 1, nh: 1 };
+    }
+    const imgAspect = naturalW / Math.max(1, naturalH);
+    let baseW = 1, baseH = 1;
+    if (imgAspect > targetRatio) {
+      baseH = 1.0;
+      baseW = targetRatio / imgAspect;
+    } else {
+      baseW = 1.0;
+      baseH = imgAspect / targetRatio;
+    }
+    const nw = baseW / zoom;
+    const nh = baseH / zoom;
+    const nx = Math.min(1 - nw, Math.max(0, panU * (1 - nw)));
+    const ny = Math.min(1 - nh, Math.max(0, panV * (1 - nh)));
+    return { nx, ny, nw, nh };
+  }
+
+  function layoutMockupAndCrop() {
+    const rect = stageArea.getBoundingClientRect();
+    const availW = Math.max(160, rect.width - 28);
+    const availH = Math.max(200, rect.height - 16);
+
+    const effRatio = targetRatio > 0 ? targetRatio : (naturalW / Math.max(1, naturalH));
+    let frameW = availH * effRatio;
+    let frameH = availH;
+    if (frameW > availW) {
+      frameW = availW;
+      frameH = availW / effRatio;
+    }
+
+    phoneMockup.style.width = `${Math.round(frameW)}px`;
+    phoneMockup.style.height = `${Math.round(frameH)}px`;
+    phoneMockup.classList.toggle('raw-mode', targetRatio <= 0);
+    lockUi.classList.toggle('hidden', !showLockUi || targetRatio <= 0);
+
+    const { nx, ny, nw, nh } = computeNormalizedCrop();
+    const renderW = frameW / nw;
+    const renderH = frameH / nh;
+    const leftPx = -nx * renderW;
+    const topPx = -ny * renderH;
+
+    const el = (curSource?.kind === 'video' || curSource?.kind === 'pkgvideo') ? cropVideo : cropImg;
+    el.style.width = `${renderW}px`;
+    el.style.height = `${renderH}px`;
+    el.style.left = `${leftPx}px`;
+    el.style.top = `${topPx}px`;
+  }
+
+  // Touch Drag & Pinch-Zoom on Phone Mockup
+  let touchMode = null;
+  let startX = 0, startY = 0, startPanU = 0.5, startPanV = 0.5;
+  let startPinchDist = 0, startZoom = 1;
+
+  function dist2(t0, t1) {
+    return Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
+  }
+
+  phoneMockup.addEventListener('touchstart', (e) => {
+    if (targetRatio <= 0) return;
+    if (e.touches.length === 1) {
+      touchMode = 'pan';
+      startX = e.touches[0].clientX;
+      startY = e.touches[0].clientY;
+      startPanU = panU;
+      startPanV = panV;
+    } else if (e.touches.length === 2) {
+      touchMode = 'pinch';
+      startPinchDist = dist2(e.touches[0], e.touches[1]);
+      startZoom = zoom;
+    }
+  }, { passive: true });
+
+  phoneMockup.addEventListener('touchmove', (e) => {
+    if (targetRatio <= 0) return;
+    e.preventDefault();
+    const fw = phoneMockup.clientWidth || 240;
+    const fh = phoneMockup.clientHeight || 480;
+
+    if (touchMode === 'pan' && e.touches.length === 1) {
+      const dx = e.touches[0].clientX - startX;
+      const dy = e.touches[0].clientY - startY;
+      const { nw, nh } = computeNormalizedCrop();
+      const renderW = fw / nw;
+      const renderH = fh / nh;
+
+      if (1 - nw > 0.001) {
+        const deltaNormX = -dx / renderW;
+        panU = Math.min(1, Math.max(0, startPanU + deltaNormX / (1 - nw)));
+      }
+      if (1 - nh > 0.001) {
+        const deltaNormY = -dy / renderH;
+        panV = Math.min(1, Math.max(0, startPanV + deltaNormY / (1 - nh)));
+      }
+      layoutMockupAndCrop();
+    } else if (touchMode === 'pinch' && e.touches.length === 2 && startPinchDist > 10) {
+      const curDist = dist2(e.touches[0], e.touches[1]);
+      zoom = Math.min(3.5, Math.max(1.0, startZoom * (curDist / startPinchDist)));
+      zoomSlider.value = zoom.toFixed(2);
+      layoutMockupAndCrop();
+    }
+  }, { passive: false });
+
+  // Also support desktop mouse drag for quick preview testing
+  let mouseDown = false;
+  phoneMockup.addEventListener('mousedown', (e) => {
+    if (targetRatio <= 0) return;
+    mouseDown = true;
+    startX = e.clientX;
+    startY = e.clientY;
+    startPanU = panU;
+    startPanV = panV;
+  });
+  window.addEventListener('mousemove', (e) => {
+    if (!mouseDown) return;
+    const fw = phoneMockup.clientWidth || 240;
+    const fh = phoneMockup.clientHeight || 480;
+    const { nw, nh } = computeNormalizedCrop();
+    const renderW = fw / nw;
+    const renderH = fh / nh;
+    if (1 - nw > 0.001) panU = Math.min(1, Math.max(0, startPanU - (e.clientX - startX) / renderW / (1 - nw)));
+    if (1 - nh > 0.001) panV = Math.min(1, Math.max(0, startPanV - (e.clientY - startY) / renderH / (1 - nh)));
+    layoutMockupAndCrop();
+  });
+  window.addEventListener('mouseup', () => { mouseDown = false; });
+
+  zoomSlider.addEventListener('input', () => {
+    zoom = parseFloat(zoomSlider.value) || 1.0;
+    layoutMockupAndCrop();
+  });
+
+  document.getElementById('ratioBar').addEventListener('click', (e) => {
+    const btn = e.target.closest('.ratio-btn');
+    if (!btn) return;
+    document.querySelectorAll('#ratioBar .ratio-btn').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    targetRatio = parseFloat(btn.dataset.ratio) || 0;
+    zoom = 1.0;
+    zoomSlider.value = '1';
+    layoutMockupAndCrop();
+  });
+
+  document.getElementById('btnToggleLockUi').addEventListener('click', (e) => {
+    showLockUi = !showLockUi;
+    e.currentTarget.classList.toggle('active', showLockUi);
+    layoutMockupAndCrop();
+  });
+
+  // Video scrubbing
+  cropVideo.addEventListener('timeupdate', () => {
+    if (cropVideo.duration) {
+      videoScrubber.value = ((cropVideo.currentTime / cropVideo.duration) * 100).toFixed(1);
+    }
+  });
+  videoScrubber.addEventListener('input', () => {
+    if (cropVideo.duration) {
+      cropVideo.pause();
+      btnTogglePlay.textContent = '播放';
+      cropVideo.currentTime = (parseFloat(videoScrubber.value) / 100) * cropVideo.duration;
+    }
+  });
+  btnTogglePlay.addEventListener('click', () => {
+    if (cropVideo.paused) {
+      cropVideo.play();
+      btnTogglePlay.textContent = '暂停';
+    } else {
+      cropVideo.pause();
+      btnTogglePlay.textContent = '播放';
+    }
+  });
+
+  btnDownloadMp4.addEventListener('click', () => {
+    if (!curItem || !curSource) return;
+    const dlUrl = curSource.kind === 'video'
+      ? `/api/video?id=${encodeURIComponent(curItem.id)}&dl=1`
+      : `/api/pkgvideo?id=${encodeURIComponent(curItem.id)}&entry=${encodeURIComponent(curSource.entry)}&dl=1`;
+    location.href = dlUrl;
+  });
+
+  // ================= GENERATE LOSSLESS WALLPAPER & SAVE TO PHOTOS =================
+  const saveSheet = document.getElementById('saveSheet');
+  const finalResultImg = document.getElementById('finalResultImg');
+  const btnDirectDownload = document.getElementById('btnDirectDownload');
+  const btnNativeShare = document.getElementById('btnNativeShare');
+
+  document.getElementById('btnGenerateSave').addEventListener('click', async (ev) => {
+    if (!curItem || !curSource) return;
+    const btn = ev.currentTarget;
+    const origLabel = btn.textContent;
+    btn.textContent = '⏳ 正在生成无损高清原图...';
+    btn.disabled = true;
+
+    try {
+      const { nx, ny, nw, nh } = computeNormalizedCrop();
+      currentFilename = `${curItem.title.replace(/[\\/:*?"<>|]/g, '_')}_手机壁纸.png`;
+
+      if (curSource.kind === 'video' || curSource.kind === 'pkgvideo') {
+        // High-res frame capture directly from video element at exact crop rectangle!
+        const vw = cropVideo.videoWidth || 1920;
+        const vh = cropVideo.videoHeight || 1080;
+        const sx = Math.round(nx * vw);
+        const sy = Math.round(ny * vh);
+        const sw = Math.max(1, Math.round(nw * vw));
+        const sh = Math.max(1, Math.round(nh * vh));
+
+        const canvas = document.createElement('canvas');
+        canvas.width = sw;
+        canvas.height = sh;
+        canvas.getContext('2d').drawImage(cropVideo, sx, sy, sw, sh, 0, 0, sw, sh);
+
+        const blob = await new Promise(res => canvas.toBlob(res, 'image/png'));
+        currentBlobForShare = blob;
+        const objUrl = URL.createObjectURL(blob);
+        finalResultImg.src = objUrl;
+        btnDirectDownload.href = objUrl;
+        btnDirectDownload.download = currentFilename;
+      } else {
+        // Server-side lossless 4K/6K ImageSharp crop (real HTTP URL so WeChat / Safari long-press works 100%!)
+        const q = new URLSearchParams({
+          id: curItem.id,
+          entry: curSource.kind === 'tex' ? curSource.entry : '',
+          loose: curSource.kind === 'loose' ? String(curSource.idx || 0) : '-1',
+          x: nx.toFixed(5),
+          y: ny.toFixed(5),
+          w: nw.toFixed(5),
+          h: nh.toFixed(5)
+        });
+
+        const inlineUrl = `/api/crop?${q.toString()}&dl=0`;
+        const dlUrl = `/api/crop?${q.toString()}&dl=1`;
+
+        const resp = await fetch(inlineUrl);
+        if (!resp.ok) throw new Error('电脑端裁切失败');
+        currentBlobForShare = await resp.blob();
+
+        finalResultImg.src = inlineUrl;
+        btnDirectDownload.href = dlUrl;
+        btnDirectDownload.download = currentFilename;
+      }
+
+      // Show Web Share button only if mobile browser supports sharing files (iOS 15+ Safari / Android Chrome)
+      const testFile = new File([currentBlobForShare], currentFilename, { type: 'image/png' });
+      const canFileShare = !!(navigator.canShare && navigator.canShare({ files: [testFile] }));
+      btnNativeShare.style.display = canFileShare ? 'block' : 'none';
+
+      saveSheet.classList.add('open');
+    } catch (err) {
+      alert('生成壁纸失败: ' + err.message);
+    } finally {
+      btn.textContent = origLabel;
+      btn.disabled = false;
+    }
+  });
+
+  btnNativeShare.addEventListener('click', async () => {
+    if (!currentBlobForShare) return;
+    try {
+      const file = new File([currentBlobForShare], currentFilename, { type: 'image/png' });
+      await navigator.share({
+        files: [file],
+        title: curItem?.title || '高清手机壁纸'
+      });
+    } catch (e) {
+      // User cancelled share sheet
+    }
+  });
+
+  document.getElementById('btnCloseSaveSheet').addEventListener('click', () => {
+    saveSheet.classList.remove('open');
+  });
+
+  document.getElementById('btnCloseStudio').addEventListener('click', () => {
+    cropVideo.pause();
+    studio.classList.remove('open');
+    document.body.style.overflow = '';
+  });
+
+  window.addEventListener('resize', () => {
+    if (studio.classList.contains('open')) layoutMockupAndCrop();
+  });
+
+  scopeSelect.addEventListener('change', () => {
+    activeScope = scopeSelect.value;
+    renderGallery();
+  });
+
+  document.getElementById('searchInput').addEventListener('input', (e) => {
+    searchQuery = e.target.value;
+    renderGallery();
+  });
+
+  document.getElementById('filterPills').addEventListener('click', (e) => {
+    const p = e.target.closest('.m-pill');
+    if (!p) return;
+    document.querySelectorAll('.m-pill').forEach(b => b.classList.remove('active'));
+    p.classList.add('active');
+    currentFilter = p.dataset.filter;
+    renderGallery();
+  });
+
+  init();
+})();
+</script>
+</body>
+</html>
