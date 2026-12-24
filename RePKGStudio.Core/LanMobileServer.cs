@@ -230,7 +230,7 @@ public sealed class LanMobileServer : IDisposable
               "background_color": "#080a0f",
               "theme_color": "#080a0f",
               "icons": [
-                { "src": "/icon.png", "sizes": "256x256", "type": "image/png" }
+                { "src": "/icon.png?v=222", "sizes": "256x256", "type": "image/png" }
               ]
             }
             """;

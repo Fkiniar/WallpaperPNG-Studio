@@ -23,7 +23,9 @@
 
 ---
 
-## v2.2.1 运行环境
+WallpaperPNG Studio 是第三方独立开源工具，与 Wallpaper Engine 官方无隶属或合作关系。
+
+## v2.2.2 运行环境
 
 - Windows x64。推荐使用 Portable 版，已包含 .NET 10 桌面运行库。
 - Lite 版需要 [.NET 10 Desktop Runtime x64](https://dotnet.microsoft.com/zh-cn/download/dotnet/10.0)。

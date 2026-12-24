@@ -194,6 +194,15 @@ public sealed class MainForm : Form
         var uri = new Uri(e.Request.Uri);
         string path = uri.AbsolutePath.ToLowerInvariant();
 
+        if (path is "/icon.png" or "/favicon.ico")
+        {
+            var icon = ExtractIconPng256();
+            if (icon != null)
+                e.Response = _webView.CoreWebView2.Environment.CreateWebResourceResponse(
+                    new MemoryStream(icon), 200, "OK", "Content-Type: image/png");
+            return;
+        }
+
         if (path == "/index.html" || path == "/")
         {
             byte[] htmlBytes = LoadEmbeddedUiBytes();
