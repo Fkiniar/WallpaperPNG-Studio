@@ -535,7 +535,8 @@
   <div class="stage-area" id="stageArea">
     <div class="phone-mockup" id="phoneMockup">
       <img id="cropImg" class="crop-img" src="" alt="" style="display:none;" />
-      <video id="cropVideo" class="crop-video" playsinline webkit-playsinline muted loop crossorigin="anonymous" style="display:none;"></video>
+      <button id="mediaStatus" hidden style="position:absolute;z-index:15;bottom:16%;left:50%;transform:translateX(-50%);background:#101923e6;color:white;border:1px solid #ffffff40;border-radius:16px;padding:8px 12px;font-size:12px;white-space:nowrap"></button>
+      <video preload="metadata" id="cropVideo" class="crop-video" playsinline webkit-playsinline muted loop crossorigin="anonymous" style="display:none;"></video>
 
       <div class="lockscreen-ui" id="lockUi">
         <div style="display:flex; flex-direction:column; align-items:center;">
@@ -737,13 +738,51 @@
   }
 
   // ================= LOCK SCREEN CROP STUDIO =================
+  let inspectRequest, mediaGeneration = 0;
+  const statusBtn = document.getElementById('mediaStatus');
+  const generate = document.getElementById('btnGenerateSave');
+  function resetMedia() {
+    ++mediaGeneration;
+    cropVideo.onwaiting = cropVideo.oncanplay = cropVideo.onloadedmetadata = cropVideo.onloadeddata = cropVideo.onerror = cropVideo.onplaying = null;
+    cropVideo.pause();
+    cropVideo.removeAttribute('src');
+    cropVideo.load();
+    cropImg.onload = cropImg.onerror = null;
+    cropImg.removeAttribute('src');
+    cropImg.style.display = cropVideo.style.display = videoScrubRow.style.display = btnDownloadMp4.style.display = 'none';
+    generate.disabled = true;
+    videoScrubber.value = 0;
+    videoScrubber.disabled = true;
+    statusBtn.hidden = false;
+    statusBtn.textContent = '正在载入 · 点此重试';
+    statusBtn.onclick = () => openStudio(curItem);
+  }
   async function openStudio(item) {
+    inspectRequest?.abort();
+    const request = inspectRequest = new AbortController();
+    resetMedia();
+    curSource = null;
+    document.getElementById('layerStrip').replaceChildren();
+    phoneMockup.style.background = 'center / cover no-repeat url("' + withAuth('/api/preview?id=' + encodeURIComponent(item.id)) + '")';
     curItem = item;
     studio.classList.add('open');
     document.body.style.overflow = 'hidden';
 
-    const r = await fetch(withAuth(`/api/inspect?id=${encodeURIComponent(item.id)}`));
-    curInspect = await r.json();
+    layoutMockupAndCrop();
+    if (item.hasVideo && !item.hasPkg) {
+      loadCandidateOnStage({kind:'video', entry:''});
+      return;
+    }
+    try {
+      const r = await fetch(withAuth(`/api/inspect?id=${encodeURIComponent(item.id)}`), {signal:request.signal});
+      if (!r.ok) throw new Error();
+      const result = await r.json();
+      if (request.signal.aborted) return;
+      curInspect = result;
+    } catch {
+      if (!request.signal.aborted) statusBtn.textContent = '读取失败 · 点此重试';
+      return;
+    }
 
     const textures = curInspect.textures || [];
     const mainList = textures.filter(t => t.isRecommendedMain);
@@ -794,9 +833,23 @@
     panV = 0.5;
     zoomSlider.value = '1';
 
-    cropVideo.pause();
-    cropVideo.removeAttribute('src');
-
+    resetMedia();
+    phoneMockup.style.background = 'center / cover no-repeat url("' + withAuth('/api/preview?id=' + encodeURIComponent(curItem.id)) + '")';
+    const generation = mediaGeneration;
+    const fail = () => {
+      if (generation !== mediaGeneration) return;
+      statusBtn.hidden = false;
+      statusBtn.textContent = '加载失败 · 点此重试';
+      generate.disabled = true;
+    };
+    const ready = () => {
+      if (generation !== mediaGeneration) return;
+      phoneMockup.style.background = '';
+      statusBtn.hidden = true;
+      generate.disabled = false;
+      layoutMockupAndCrop();
+    };
+    statusBtn.onclick = () => loadCandidateOnStage(cand);
     if (cand.kind === 'video' || cand.kind === 'pkgvideo') {
       cropImg.style.display = 'none';
       cropVideo.style.display = 'block';
@@ -806,14 +859,40 @@
       const vUrl = cand.kind === 'video'
         ? withAuth(`/api/video?id=${encodeURIComponent(curItem.id)}`)
         : withAuth(`/api/pkgvideo?id=${encodeURIComponent(curItem.id)}&entry=${encodeURIComponent(cand.entry)}`);
-      cropVideo.src = vUrl;
-      cropVideo.play().then(() => { btnTogglePlay.textContent = '暂停'; }).catch(() => { btnTogglePlay.textContent = '播放'; });
-
+      cropVideo.onerror = fail;
+      cropVideo.style.opacity = '0';
+      cropVideo.onloadeddata = cropVideo.onplaying = () => {
+        if (cropVideo.readyState < 2) return;
+        naturalW = cropVideo.videoWidth || naturalW;
+        naturalH = cropVideo.videoHeight || naturalH;
+        cropVideo.style.opacity = '1';
+        videoScrubber.disabled = false;
+        ready();
+      };
       cropVideo.onloadedmetadata = () => {
         naturalW = cropVideo.videoWidth || 1920;
         naturalH = cropVideo.videoHeight || 1080;
         layoutMockupAndCrop();
       };
+      cropVideo.onwaiting = () => {
+        if (generation !== mediaGeneration || cropVideo.readyState >= 3) return;
+        statusBtn.hidden = false;
+        statusBtn.textContent = '缓冲中 · 点此重试';
+      };
+      cropVideo.oncanplay = () => {
+        if (cropVideo.readyState >= 2) cropVideo.onloadeddata?.();
+      };
+      cropVideo.muted = true;
+      cropVideo.src = vUrl;
+      cropVideo.play().then(() => {
+        if (generation === mediaGeneration) btnTogglePlay.textContent = '暂停';
+      }).catch(() => {
+        if (generation !== mediaGeneration) return;
+        btnTogglePlay.textContent = '播放';
+        if (cropVideo.error) return fail();
+        statusBtn.textContent = '轻触播放';
+        statusBtn.onclick = () => cropVideo.play().catch(fail);
+      });
     } else {
       cropVideo.style.display = 'none';
       cropImg.style.display = 'block';
@@ -827,7 +906,9 @@
         imgUrl = withAuth(`/api/looseimg?id=${encodeURIComponent(curItem.id)}&idx=${cand.idx || 0}`);
       }
 
+      cropImg.onerror = fail;
       cropImg.onload = () => {
+        ready();
         naturalW = cand.w || cropImg.naturalWidth || 1920;
         naturalH = cand.h || cropImg.naturalHeight || 1080;
         layoutMockupAndCrop();
@@ -1001,7 +1082,7 @@
   });
   btnTogglePlay.addEventListener('click', () => {
     if (cropVideo.paused) {
-      cropVideo.play();
+      cropVideo.play().catch(() => { btnTogglePlay.textContent = '播放'; });
       btnTogglePlay.textContent = '暂停';
     } else {
       cropVideo.pause();
@@ -1014,6 +1095,9 @@
     const dlUrl = curSource.kind === 'video'
       ? withAuth(`/api/video?id=${encodeURIComponent(curItem.id)}&dl=1`)
       : withAuth(`/api/pkgvideo?id=${encodeURIComponent(curItem.id)}&entry=${encodeURIComponent(curSource.entry)}&dl=1`);
+    if (!confirm('下载完整原视频可能消耗大量流量。仅保存壁纸请取消并使用生成按钮。继续下载？')) return;
+    cropVideo.pause();
+    btnTogglePlay.textContent = '播放';
     location.href = dlUrl;
   });
 
@@ -1025,6 +1109,7 @@
 
   document.getElementById('btnGenerateSave').addEventListener('click', async (ev) => {
     if (!curItem || !curSource) return;
+    if (['video','pkgvideo'].includes(curSource.kind) && (cropVideo.readyState < 2 || cropVideo.seeking)) return;
     const btn = ev.currentTarget;
     const origLabel = btn.textContent;
     btn.textContent = '⏳ 正在生成无损高清原图...';
@@ -1110,7 +1195,10 @@
   });
 
   document.getElementById('btnCloseStudio').addEventListener('click', () => {
-    cropVideo.pause();
+    inspectRequest?.abort();
+    resetMedia();
+    phoneMockup.style.background = '';
+    curSource = null;
     studio.classList.remove('open');
     document.body.style.overflow = '';
   });

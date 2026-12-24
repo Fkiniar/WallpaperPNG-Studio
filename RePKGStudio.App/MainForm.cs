@@ -21,7 +21,8 @@ public sealed class MainForm : Form
     private readonly WebView2 _webView;
     private readonly AppSettings _settings;
     private readonly ConcurrentDictionary<string, WallpaperItem> _itemsById = new(StringComparer.OrdinalIgnoreCase);
-    private readonly ConcurrentDictionary<string, (byte[] Bytes, string Mime)> _thumbCache = new();
+    private readonly PreviewCache _thumbCache = new();
+    private volatile MobileGallerySnapshot _shared = new();
     private (string Key, byte[] Data)? _cachedEmbeddedMedia;
     private readonly object _mediaCacheLock = new();
     private LanMobileServer? _mobileServer;
@@ -325,7 +326,7 @@ public sealed class MainForm : Form
         }
 
         string cacheKey = $"{id}|{entryPath}|{maxEdge}";
-        if (maxEdge > 0 && maxEdge <= 720 && _thumbCache.TryGetValue(cacheKey, out var cached))
+        if (maxEdge > 0 && maxEdge <= 720 && _thumbCache.TryGet(cacheKey, out var cached))
         {
             RespondBytes(e, deferral, cached.Bytes, cached.Mime, "Cache-Control: public, max-age=3600");
             return;
@@ -334,8 +335,7 @@ public sealed class MainForm : Form
         byte[] imgBytes = WallpaperExporter.ReadTexturePreviewBytes(item, entryPath, maxEdge, out string mime);
         if (maxEdge > 0 && maxEdge <= 720)
         {
-            if (_thumbCache.Count > 180) _thumbCache.Clear();
-            _thumbCache[cacheKey] = (imgBytes, mime);
+            _thumbCache.Put(cacheKey,(imgBytes,mime));
         }
 
         RespondBytes(e, deferral, imgBytes, mime, "Cache-Control: public, max-age=3600");
@@ -597,6 +597,16 @@ public sealed class MainForm : Form
     {
         switch (cmd)
         {
+            case "uiReady":
+            {
+                string? signal = Environment.GetEnvironmentVariable("WPNG_START_SIGNAL");
+                if (signal != null && OperatingSystem.IsWindows() && EventWaitHandle.TryOpenExisting(signal,out var evt))
+                {
+                    using (evt) evt.Set();
+                    Environment.SetEnvironmentVariable("WPNG_START_SIGNAL", null);
+                }
+                return true;
+            }
             case "init":
             case "refreshWorkshop":
             {
@@ -855,11 +865,18 @@ public sealed class MainForm : Form
             case "startMobileServer":
             case "getMobileQr":
             {
+                var scope = payload.GetProperty("scope").GetString();
+                var selection = payload.GetProperty("selection").EnumerateArray()
+                    .Select(v => v.GetString()).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                var next = BuildMobileSnapshot(scope == "library" ? null : selection);
+                if (!_shared.Items.Select(x => x.Id).SequenceEqual(next.Items.Select(x => x.Id)))
+                    _mobileServer?.RegenerateToken();
+                _shared = next;
                 if (_mobileServer == null || !_mobileServer.IsRunning)
                 {
                     _mobileServer?.Dispose();
                     _mobileServer = new LanMobileServer(
-                        BuildMobileSnapshot,
+                        () => _shared,
                         LoadEmbeddedMobileUiBytes,
                         ExtractIconPng256);
                     _mobileServer.Start(19431);
@@ -942,24 +959,25 @@ public sealed class MainForm : Form
 
             case "performHotUpdate":
             {
-                string dlUrl = payload.GetProperty("downloadUrl").GetString() ?? "";
-                long expectedSize = payload.TryGetProperty("expectedSize", out var es) && es.TryGetInt64(out long s) ? s : 0;
-                if (string.IsNullOrWhiteSpace(dlUrl))
-                    throw new InvalidOperationException("该版本未包含可直接下载的 EXE 附件，请点击网页链接前往下载。");
+                var release = await AutoUpdater.CheckForUpdateAsync();
+                if (!release.HasUpdate || release.DownloadUrl == null || release.AssetSizeBytes <= 0 ||
+                    release.DownloadUrl != payload.GetProperty("downloadUrl").GetString() ||
+                    release.Digest is not { Length: 71 } || !release.Digest.StartsWith("sha256:"))
+                    throw new InvalidOperationException("发布信息变化或缺少 SHA-256，请重新检查或手动下载。");
 
                 string? currentExe = Environment.ProcessPath;
                 if (string.IsNullOrWhiteSpace(currentExe) || !File.Exists(currentExe))
                     throw new InvalidOperationException("无法定位当前运行的可执行文件路径。");
 
                 string tempNewExe = await AutoUpdater.DownloadUpdateToTempAsync(
-                    dlUrl,
-                    expectedSize,
+                    release.DownloadUrl,
+                    release.AssetSizeBytes, release.Digest,
                     currentExe,
                     (done, total) => SendPushEvent("updateDownloadProgress", new { done, total }));
 
                 _tunnelManager.Dispose();
                 _mobileServer?.Dispose();
-                AutoUpdater.ApplyHotSwapAndRestart(tempNewExe, currentExe);
+                await AutoUpdater.ApplyHotSwapAndRestart(tempNewExe, currentExe);
 
                 _ = Task.Run(async () =>
                 {
@@ -1067,17 +1085,18 @@ public sealed class MainForm : Form
         });
     }
 
-    private MobileGallerySnapshot BuildMobileSnapshot()
+    private MobileGallerySnapshot BuildMobileSnapshot(HashSet<string?>? selected)
     {
         var all = _itemsById.Values
+            .Where(x => selected?.Contains(x.Id) ?? !x.IsExternalDrop)
             .OrderByDescending(x => x.IsExternalDrop)
             .ThenByDescending(x => x.UpdatedUnixMs)
             .ToList();
 
         return new MobileGallerySnapshot
         {
-            Accounts = _lastAccounts,
-            ActiveAccountId32 = _lastActiveAccountId32,
+            Accounts = selected == null ? _lastAccounts : new(),
+            ActiveAccountId32 = selected == null ? _lastActiveAccountId32 : null,
             Items = all
         };
     }

@@ -7,7 +7,7 @@
 **重塑 Wallpaper Engine 壁纸提取体验 · 全能解包、2D 场景完整合成、4K 视频选帧与暗黑画廊工作台**
 
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20(x64)-0B335B?style=flat-square&logo=windows)](https://github.com/Fkiniar/WallpaperPNG-Studio/releases)
-[![Runtime](https://img.shields.io/badge/.NET-6.0%20Desktop%20Runtime-512BD4?style=flat-square&logo=dotnet)](https://dotnet.microsoft.com/zh-cn/download/dotnet/6.0)
+[![Runtime](https://img.shields.io/badge/.NET-10.0%20Desktop%20Runtime-512BD4?style=flat-square&logo=dotnet)](https://dotnet.microsoft.com/zh-cn/download/dotnet/10.0)
 [![License](https://img.shields.io/badge/License-MIT-10B981?style=flat-square)](LICENSE)
 [![Release](https://img.shields.io/github/v/release/Fkiniar/WallpaperPNG-Studio?style=flat-square&color=F6B700&label=Release)](https://github.com/Fkiniar/WallpaperPNG-Studio/releases)
 
@@ -23,19 +23,12 @@
 
 ---
 
-> [!IMPORTANT]
-> ## ⚠️ 使用前必看：运行环境要求（请务必先安装！）
->
-> 如果你下载的是 **精简单文件版（`WallpaperPNG-Lite-x64.exe` / `WallpaperPNG.exe`，约 3.7 MB）**，首次运行前**必须确保你的电脑已安装微软 `.NET 6.0 桌面运行时`**：
->
-> 🔗 **微软官方直达下载地址**：https://dotnet.microsoft.com/zh-cn/download/dotnet/6.0
->
-> - **下载哪一个？** 打开链接后，找到 **「.NET 桌面运行时 6.0.x（.NET Desktop Runtime 6.0.x）」** → 点击 Windows 栏右侧的 **`x64`** 下载安装（约 55 MB，安装后即可秒开所有精简版 `.exe`）。
-> - **报错提示？** 若双击时弹出 *"To run this application, you must install .NET Desktop Runtime"*，按上方链接安装一次即可永久解决。
-> - **不想装运行库？** 可在 [Releases 页面](https://github.com/Fkiniar/WallpaperPNG-Studio/releases) 直接下载 **`WallpaperPNG-Standalone-x64.exe`（零依赖独立版）**，内置完整运行环境，发给任何人都能开箱即用。
-> - **界面组件**：程序使用 Windows 系统内置的 **Microsoft Edge WebView2 Runtime** 渲染画廊界面（Win11 及新版 Win10 已自带；极少数精简系统可从 [WebView2 官网](https://developer.microsoft.com/zh-cn/microsoft-edge/webview2/) 获取）。
+## v2.2.0 运行环境
 
----
+- Windows x64。推荐使用 Portable 版，已包含 .NET 10 桌面运行库。
+- Lite 版需要 [.NET 10 Desktop Runtime x64](https://dotnet.microsoft.com/zh-cn/download/dotnet/10.0)。
+- 两版均需 [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/zh-cn/microsoft-edge/webview2/)。
+- [更新内容、测试范围和注意事项](CHANGELOG.md)
 
 ## 🎯 痛点终结：为什么你需要 WallpaperPNG Studio？
 
@@ -119,16 +112,16 @@ RePKG-Studio/
 └── .github/workflows/         # GitHub Actions 自动双版本编译与 Release 发布流水线
 ```
 
-### 本地编译指南（需要 [.NET 8 SDK](https://dotnet.microsoft.com/zh-cn/download/dotnet/8.0)）
+### 本地编译指南（需要 [.NET 10 SDK](https://dotnet.microsoft.com/zh-cn/download/dotnet/10.0)）
 
 ```bash
-# 1. 编译精简单文件版（约 3.7 MB，需目标电脑已安装 .NET 6 Desktop Runtime）
+# 1. 编译精简单文件版（需目标电脑已安装 .NET 10 Desktop Runtime）
 dotnet publish RePKGStudio.App/RePKGStudio.App.csproj \
   -c Release -r win-x64 --self-contained false \
   -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true \
   -p:DebugType=none -p:DebugSymbols=false
 
-# 2. 编译零依赖独立单文件版（约 65 MB，内置运行库，发给任何人无需装 .NET 直接运行）
+# 2. 编译独立单文件版（包含 .NET 运行库）
 dotnet publish RePKGStudio.App/RePKGStudio.App.csproj \
   -c Release -r win-x64 --self-contained true \
   -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true \

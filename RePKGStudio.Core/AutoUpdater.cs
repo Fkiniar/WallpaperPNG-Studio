@@ -15,13 +15,14 @@ public sealed class UpdateCheckResult
     public string HtmlUrl { get; set; } = "";
     public string? DownloadUrl { get; set; }
     public string? AssetName { get; set; }
+    public string? Digest { get; set; }
     public long AssetSizeBytes { get; set; }
     public string PublishedAt { get; set; } = "";
 }
 
 public static class AutoUpdater
 {
-    public const string CurrentVersionString = "2.1.0";
+    public const string CurrentVersionString = "2.2.0";
     public const string GithubRepo = "Fkiniar/WallpaperPNG-Studio";
     private const string LatestReleaseApi = $"https://api.github.com/repos/{GithubRepo}/releases/latest";
     private const string ReleasesPageUrl = $"https://github.com/{GithubRepo}/releases";
@@ -37,31 +38,6 @@ public static class AutoUpdater
         client.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("WallpaperPNG-Studio", CurrentVersionString));
         client.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/vnd.github+json"));
         return client;
-    }
-
-    /// <summary>
-    /// Cleans up leftover *.old backup executables from a previous hot-update in the same folder.
-    /// </summary>
-    public static void CleanupOldBackups(string? currentExePath = null)
-    {
-        try
-        {
-            string? exe = currentExePath ?? Environment.ProcessPath;
-            if (string.IsNullOrWhiteSpace(exe) || !File.Exists(exe)) return;
-
-            string? dir = Path.GetDirectoryName(exe);
-            string baseName = Path.GetFileName(exe);
-            if (string.IsNullOrEmpty(dir)) return;
-
-            foreach (var f in Directory.GetFiles(dir, $"{baseName}*.old"))
-            {
-                try { File.Delete(f); } catch { }
-            }
-        }
-        catch
-        {
-            // Best-effort cleanup
-        }
     }
 
     public static async Task<UpdateCheckResult> CheckForUpdateAsync(string? overrideCurrentVersion = null, CancellationToken ct = default)
@@ -102,6 +78,7 @@ public static class AutoUpdater
 
         string? bestUrl = null;
         string? bestName = null;
+        string? digest = null;
         long bestSize = 0;
         int bestScore = -1;
 
@@ -127,6 +104,7 @@ public static class AutoUpdater
                     bestUrl = dlUrl;
                     bestName = name;
                     bestSize = size;
+                    digest = asset.TryGetProperty("digest",out var hash) ? hash.GetString() : null;
                 }
             }
         }
@@ -142,14 +120,14 @@ public static class AutoUpdater
             HtmlUrl = htmlUrl,
             DownloadUrl = bestUrl,
             AssetName = bestName,
-            AssetSizeBytes = bestSize,
+            AssetSizeBytes = bestSize, Digest = digest,
             PublishedAt = pubAt
         };
     }
 
     public static async Task<string> DownloadUpdateToTempAsync(
         string downloadUrl,
-        long expectedSize,
+        long expectedSize, string digest,
         string targetExePath,
         Action<long, long>? onProgress = null,
         CancellationToken ct = default)
@@ -192,7 +170,15 @@ public static class AutoUpdater
             }
         }
 
-        VerifyValidWindowsPeExecutable(tempPath, expectedSize);
+        try
+        {
+            VerifyValidWindowsPeExecutable(tempPath, expectedSize);
+            await using var file = File.OpenRead(tempPath);
+            string actual = Convert.ToHexString(await System.Security.Cryptography.SHA256.HashDataAsync(file,ct));
+            if (!string.Equals("sha256:" + actual,digest,StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("更新包 SHA-256 校验失败，已取消更新。");
+        }
+        catch { File.Delete(tempPath); throw; }
         return tempPath;
     }
 
@@ -211,57 +197,42 @@ public static class AutoUpdater
             throw new InvalidDataException("下载的文件不是有效的 Windows EXE 可执行程序。");
     }
 
-    /// <summary>
-    /// Atomically hot-swaps the currently running Windows EXE by renaming the running binary to .old,
-    /// placing the verified new binary in its original path, and spawning the updated process.
-    /// </summary>
-    public static void ApplyHotSwapAndRestart(string tempNewExePath, string currentExePath)
+    public static async Task ApplyHotSwapAndRestart(string tempNewExePath, string currentExePath)
     {
         VerifyValidWindowsPeExecutable(tempNewExePath);
-
-        string backupOldPath = currentExePath + ".old";
+        string backup = currentExePath + ".previous";
+        string rollback = backup + "." + Guid.NewGuid().ToString("N");
+        string signal = "WallpaperPNG-" + Guid.NewGuid().ToString("N");
+        using var ready = new EventWaitHandle(false,EventResetMode.ManualReset,signal);
+        File.Move(currentExePath,rollback);
         try
         {
-            if (File.Exists(backupOldPath))
-                File.Delete(backupOldPath);
+            File.Move(tempNewExePath,currentExePath);
+            var info = new ProcessStartInfo(currentExePath) {
+                UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(currentExePath)!
+            };
+            info.Environment["WPNG_START_SIGNAL"] = signal;
+            using var child = Process.Start(info) ?? throw new IOException("无法启动新版本");
+            for (int i=0; i<900; i++)
+            {
+                if (ready.WaitOne(0)) break;
+                if (child.HasExited) throw new IOException("新版本启动失败，已请求恢复原版");
+                await Task.Delay(100);
+            }
+            if (!ready.WaitOne(0))
+            {
+                if (!child.HasExited) { child.Kill(); await child.WaitForExitAsync(); }
+                throw new TimeoutException("新版本未在 90 秒内完成初始化，已请求恢复原版");
+            }
         }
         catch
         {
-            backupOldPath = $"{currentExePath}.{Environment.TickCount}.old";
+            File.Move(rollback,currentExePath,true);
+            throw;
         }
-
-        try
-        {
-            // Windows NTFS allows renaming an actively executing .exe!
-            File.Move(currentExePath, backupOldPath);
-            try
-            {
-                File.Move(tempNewExePath, currentExePath);
-            }
-            catch
-            {
-                // Rollback immediately so user is never left without their EXE
-                if (!File.Exists(currentExePath) && File.Exists(backupOldPath))
-                    File.Move(backupOldPath, currentExePath);
-                throw;
-            }
-
-            Process.Start(new ProcessStartInfo(currentExePath)
-            {
-                UseShellExecute = true,
-                WorkingDirectory = Path.GetDirectoryName(currentExePath) ?? ""
-            });
-        }
-        catch
-        {
-            // Fallback: post-exit cmd swap script if filesystem blocks live rename
-            string script = $"/c ping 127.0.0.1 -n 2 > nul & move /y \"{tempNewExePath}\" \"{currentExePath}\" > nul & start \"\" \"{currentExePath}\"";
-            Process.Start(new ProcessStartInfo("cmd.exe", script)
-            {
-                CreateNoWindow = true,
-                UseShellExecute = false
-            });
-        }
+        // Keep one known-good binary for manual recovery.
+        try { File.Move(rollback,backup,true); }
+        catch (IOException) { /* The uniquely named rollback file is still available. */ }
     }
 
     public static Version ParseSemVer(string raw)

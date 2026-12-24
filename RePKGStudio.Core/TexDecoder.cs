@@ -206,11 +206,29 @@ public static class TexDecoder
         public byte[] RawBytes = Array.Empty<byte>();
     }
 
-    private static ParsedMipmap ExtractFirstMipmap(byte[] texBytes)
+    internal static (long Offset, long Length)? LocateVideo(string path, string entry)
     {
-        using var ms = new MemoryStream(texBytes, writable: false);
-        using var br = new BinaryReader(ms, Encoding.ASCII);
+        using var fs = File.OpenRead(path);
+        long end = fs.Length;
+        if (!path.EndsWith(".tex", StringComparison.OrdinalIgnoreCase))
+        {
+            var target = PkgReader.ReadEntries(fs, out _).FirstOrDefault(e =>
+                e.FullPath.Equals(entry, StringComparison.OrdinalIgnoreCase));
+            if (target == null) return null;
+            fs.Position = target.AbsoluteOffset;
+            end = fs.Position + target.Length;
+        }
+        using var br = new BinaryReader(fs);
+        var h = ReadMipHeader(br);
+        long pos = fs.Position;
+        if (h.Lz4 != 0 || pos + h.Size > end || h.Size < 12) return null;
+        if (h.Video != 1 && h.Fif != 35 && !IsMp4Signature(br.ReadBytes(12))) return null;
+        return (pos,h.Size);
+    }
 
+    private static (int Format,int Flags,int W,int H,int Fif,int Video,int MipW,int MipH,int Lz4,int Decoded,int Size) ReadMipHeader(BinaryReader br)
+    {
+        var ms = br.BaseStream;
         string magic1 = ReadNullTerminatedAscii(br, 16);
         if (!magic1.StartsWith("TEXV", StringComparison.Ordinal))
             throw new InvalidDataException($"未知的 TEX 头: {magic1}");
@@ -271,6 +289,15 @@ public static class TexDecoder
         if (compressedSize <= 0 || ms.Position + compressedSize > ms.Length)
             throw new InvalidDataException($"TEX 数据块长度异常: {compressedSize}");
 
+        return (format,flags,imgW,imgH,fif,isVideoMp4,mipW,mipH,isLz4,decompressedSize,compressedSize);
+    }
+
+    private static ParsedMipmap ExtractFirstMipmap(byte[] texBytes)
+    {
+        using var ms = new MemoryStream(texBytes, writable: false);
+        using var br = new BinaryReader(ms, Encoding.ASCII);
+
+        var (format, flags, imgW, imgH, fif, isVideoMp4, mipW, mipH, isLz4, decompressedSize, compressedSize) = ReadMipHeader(br);
         byte[] payload = br.ReadBytes(compressedSize);
         byte[] rawBytes;
 

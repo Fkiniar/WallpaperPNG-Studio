@@ -21,7 +21,8 @@ public sealed class LanMobileServer : IDisposable
     private readonly Func<MobileGallerySnapshot> _snapshotProvider;
     private readonly Func<byte[]> _mobileHtmlProvider;
     private readonly Func<byte[]?>? _appIconPngProvider;
-    private readonly ConcurrentDictionary<string, (byte[] Bytes, string Mime)> _previewCache = new();
+    private readonly PreviewCache _previewCache = new();
+    private readonly SemaphoreSlim _decoders = new(2);
     private (string Key, byte[] Data)? _cachedPkgVideo;
     private readonly object _videoLock = new();
 
@@ -241,7 +242,7 @@ public sealed class LanMobileServer : IDisposable
         {
             byte[]? icon = _appIconPngProvider?.Invoke();
             if (icon != null && icon.Length > 0)
-                await WriteSimpleResponseAsync(stream, 200, "OK", "image/png", icon, ct, "Cache-Control: public, max-age=86400");
+                await WriteSimpleResponseAsync(stream, 200, "OK", "image/png", icon, ct, "Cache-Control: private, max-age=86400");
             else
                 await WriteSimpleResponseAsync(stream, 404, "Not Found", "text/plain", Array.Empty<byte>(), ct);
             return;
@@ -303,7 +304,7 @@ public sealed class LanMobileServer : IDisposable
             if (!string.IsNullOrEmpty(file) && File.Exists(file))
             {
                 byte[] bytes = await File.ReadAllBytesAsync(file, ct);
-                await WriteSimpleResponseAsync(stream, 200, "OK", GuessImageMime(file), bytes, ct, "Cache-Control: public, max-age=3600");
+                await WriteSimpleResponseAsync(stream, 200, "OK", GuessImageMime(file), bytes, ct, "Cache-Control: private, max-age=3600");
                 return;
             }
 
@@ -336,7 +337,7 @@ public sealed class LanMobileServer : IDisposable
             if (idx >= 0 && idx < item.LooseImages.Count && File.Exists(item.LooseImages[idx]))
             {
                 byte[] bytes = await File.ReadAllBytesAsync(item.LooseImages[idx], ct);
-                await WriteSimpleResponseAsync(stream, 200, "OK", GuessImageMime(item.LooseImages[idx]), bytes, ct, "Cache-Control: public, max-age=3600");
+                await WriteSimpleResponseAsync(stream, 200, "OK", GuessImageMime(item.LooseImages[idx]), bytes, ct, "Cache-Control: private, max-age=3600");
                 return;
             }
             await WriteSimpleResponseAsync(stream, 404, "Not Found", "text/plain", Array.Empty<byte>(), ct);
@@ -387,24 +388,27 @@ public sealed class LanMobileServer : IDisposable
         if (path == "/api/pkgvideo")
         {
             string entry = query["entry"] ?? "";
-            string key = $"{item.Id}|{entry}";
+            bool saveVideo = query["dl"] == "1";
+            if (item.PkgPath is string pathToPkg && TexDecoder.LocateVideo(pathToPkg,entry) is { } slice)
+            {
+                string name = Uri.EscapeDataString(WallpaperExporter.SanitizeFileName(item.Title,item.Id) + ".mp4");
+                await ServeFileRangeAsync(stream,pathToPkg,"video/mp4",rangeHeader,
+                    saveVideo ? $"Content-Disposition: attachment; filename*=UTF-8''{name}" : null,
+                    ct,slice.Offset,slice.Length);
+                return;
+            }
+            string key = $"{item.Id}|{entry}|{item.UpdatedUnixMs}";
             byte[]? mp4 = null;
 
             lock (_videoLock)
             {
                 if (_cachedPkgVideo.HasValue && _cachedPkgVideo.Value.Key == key)
                     mp4 = _cachedPkgVideo.Value.Data;
-            }
-
-            if (mp4 == null)
-            {
-                mp4 = WallpaperExporter.ReadEmbeddedVideoBytes(item, entry);
-                if (mp4 != null)
+                else
                 {
-                    lock (_videoLock)
-                    {
-                        _cachedPkgVideo = (key, mp4);
-                    }
+                    _cachedPkgVideo = null;
+                    mp4 = WallpaperExporter.ReadEmbeddedVideoBytes(item, entry);
+                    if (mp4 is { Length: <= 134217728 }) _cachedPkgVideo = (key,mp4);
                 }
             }
 
@@ -429,21 +433,22 @@ public sealed class LanMobileServer : IDisposable
 
     private async Task ServeTexAsync(NetworkStream stream, WallpaperItem item, string entry, int maxEdge, CancellationToken ct)
     {
-        string cacheKey = $"{item.Id}|{entry}|{maxEdge}";
-        if (maxEdge > 0 && maxEdge <= 1600 && _previewCache.TryGetValue(cacheKey, out var cached))
+        string key = $"{item.Id}|{item.UpdatedUnixMs}|{entry}|{maxEdge}";
+        if (!_previewCache.TryGet(key, out var value))
         {
-            await WriteSimpleResponseAsync(stream, 200, "OK", cached.Mime, cached.Bytes, ct, "Cache-Control: public, max-age=3600");
-            return;
+            await _decoders.WaitAsync(ct);
+            try
+            {
+                if (!_previewCache.TryGet(key, out value))
+                {
+                    byte[] bytes = WallpaperExporter.ReadTexturePreviewBytes(item,entry,maxEdge,out string mime);
+                    value = (bytes,mime);
+                    if (maxEdge is > 0 and <= 1600) _previewCache.Put(key,value);
+                }
+            }
+            finally { _decoders.Release(); }
         }
-
-        byte[] bytes = WallpaperExporter.ReadTexturePreviewBytes(item, entry, maxEdge, out string mime);
-        if (maxEdge > 0 && maxEdge <= 1600)
-        {
-            if (_previewCache.Count > 80) _previewCache.Clear();
-            _previewCache[cacheKey] = (bytes, mime);
-        }
-
-        await WriteSimpleResponseAsync(stream, 200, "OK", mime, bytes, ct, "Cache-Control: public, max-age=3600");
+        await WriteSimpleResponseAsync(stream,200,"OK",value.Mime,value.Bytes,ct,"Cache-Control: private, max-age=3600");
     }
 
     private static async Task ServeFileRangeAsync(
@@ -452,58 +457,36 @@ public sealed class LanMobileServer : IDisposable
         string mime,
         string? rangeHeader,
         string? extraHeader,
-        CancellationToken ct)
+        CancellationToken ct, long offset = 0, long? length = null)
     {
-        var fi = new FileInfo(filePath);
-        long total = fi.Length;
-        const int maxChunk = 4 * 1024 * 1024;
-
-        if (!string.IsNullOrEmpty(rangeHeader) && TryParseHttpRange(rangeHeader, total, maxChunk, out long start, out long end))
+        await using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, true);
+        long total = length ?? fs.Length;
+        long start = 0, end = total - 1;
+        bool partial = !string.IsNullOrEmpty(rangeHeader);
+        if (partial && !TryParseHttpRange(rangeHeader!, total, long.MaxValue, out start, out end))
         {
-            int len = (int)(end - start + 1);
-            byte[] buf = new byte[len];
-            await using (var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, useAsync: true))
-            {
-                fs.Seek(start, SeekOrigin.Begin);
-                int read = 0;
-                while (read < len)
-                {
-                    int n = await fs.ReadAsync(buf.AsMemory(read, len - read), ct);
-                    if (n <= 0) break;
-                    read += n;
-                }
-            }
-
-            var sb = new StringBuilder();
-            sb.Append($"HTTP/1.1 206 Partial Content\r\n");
-            sb.Append($"Content-Type: {mime}\r\n");
-            sb.Append($"Accept-Ranges: bytes\r\n");
-            sb.Append($"Content-Range: bytes {start}-{end}/{total}\r\n");
-            sb.Append($"Content-Length: {len}\r\n");
-            sb.Append("Access-Control-Allow-Origin: *\r\n");
-            sb.Append("Connection: close\r\n");
-            if (!string.IsNullOrEmpty(extraHeader)) sb.Append(extraHeader).Append("\r\n");
-            sb.Append("\r\n");
-
-            byte[] hdr = Encoding.ASCII.GetBytes(sb.ToString());
-            await stream.WriteAsync(hdr, ct);
-            await stream.WriteAsync(buf, ct);
+            await WriteSimpleResponseAsync(stream,416,"Range Not Satisfiable","text/plain",Array.Empty<byte>(),ct,$"Content-Range: bytes */{total}");
             return;
         }
-
-        var fullHdr = new StringBuilder();
-        fullHdr.Append("HTTP/1.1 200 OK\r\n");
-        fullHdr.Append($"Content-Type: {mime}\r\n");
-        fullHdr.Append("Accept-Ranges: bytes\r\n");
-        fullHdr.Append($"Content-Length: {total}\r\n");
-        fullHdr.Append("Access-Control-Allow-Origin: *\r\n");
-        fullHdr.Append("Connection: close\r\n");
-        if (!string.IsNullOrEmpty(extraHeader)) fullHdr.Append(extraHeader).Append("\r\n");
-        fullHdr.Append("\r\n");
-
-        await stream.WriteAsync(Encoding.ASCII.GetBytes(fullHdr.ToString()), ct);
-        await using var fullFs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, useAsync: true);
-        await fullFs.CopyToAsync(stream, 65536, ct);
+        long remaining = end - start + 1;
+        fs.Position = offset + start;
+        var sb = new StringBuilder(partial ? "HTTP/1.1 206 Partial Content\r\n" : "HTTP/1.1 200 OK\r\n");
+        if (partial) sb.Append($"Content-Range: bytes {start}-{end}/{total}\r\n");
+        sb.Append($"Content-Type: {mime}\r\nAccept-Ranges: bytes\r\nContent-Length: {remaining}\r\nConnection: close\r\n");
+        if (extraHeader != null) sb.Append(extraHeader).Append("\r\n");
+        await stream.WriteAsync(Encoding.ASCII.GetBytes(sb.Append("\r\n").ToString()),ct);
+        var buffer = System.Buffers.ArrayPool<byte>.Shared.Rent(65536);
+        try
+        {
+            while (remaining > 0)
+            {
+                int count = await fs.ReadAsync(buffer.AsMemory(0,(int)Math.Min(65536,remaining)),ct);
+                if (count == 0) throw new EndOfStreamException();
+                await stream.WriteAsync(buffer.AsMemory(0,count),ct);
+                remaining -= count;
+            }
+        }
+        finally { System.Buffers.ArrayPool<byte>.Shared.Return(buffer); }
     }
 
     private static async Task ServeMemoryRangeAsync(
@@ -515,8 +498,13 @@ public sealed class LanMobileServer : IDisposable
         CancellationToken ct)
     {
         long total = data.Length;
-        const int maxChunk = 4 * 1024 * 1024;
+        const int maxChunk = int.MaxValue;
 
+        if (!string.IsNullOrEmpty(rangeHeader) && !TryParseHttpRange(rangeHeader,total,maxChunk,out _,out _))
+        {
+            await WriteSimpleResponseAsync(stream,416,"Range Not Satisfiable","text/plain",Array.Empty<byte>(),ct,$"Content-Range: bytes */{total}");
+            return;
+        }
         if (!string.IsNullOrEmpty(rangeHeader) && TryParseHttpRange(rangeHeader, total, maxChunk, out long start, out long end))
         {
             int len = (int)(end - start + 1);
@@ -565,7 +553,7 @@ public sealed class LanMobileServer : IDisposable
             await stream.WriteAsync(body, ct);
     }
 
-    private static bool TryParseHttpRange(string rangeHeader, long totalLength, int maxChunk, out long start, out long end)
+    private static bool TryParseHttpRange(string rangeHeader, long totalLength, long maxChunk, out long start, out long end)
     {
         start = 0;
         end = totalLength - 1;
@@ -591,10 +579,11 @@ public sealed class LanMobileServer : IDisposable
         if (!long.TryParse(sPart, out start) || start < 0 || start >= totalLength)
             return false;
 
+        if (!string.IsNullOrEmpty(ePart) && !long.TryParse(ePart,out _)) return false;
         if (!string.IsNullOrEmpty(ePart) && long.TryParse(ePart, out long parsedEnd))
             end = Math.Min(parsedEnd, totalLength - 1);
         else
-            end = Math.Min(start + maxChunk - 1, totalLength - 1);
+            end = start + Math.Min(totalLength - start, maxChunk) - 1;
 
         return end >= start;
     }

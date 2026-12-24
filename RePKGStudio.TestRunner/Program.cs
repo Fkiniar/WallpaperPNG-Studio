@@ -6,6 +6,13 @@ using SixLabors.ImageSharp;
 
 Console.WriteLine("WallpaperPNG Studio Core & Mobile Server Diagnostic");
 
+if (args.Contains("--offline"))
+{
+    try { await OfflineChecks.Run(); }
+    catch (Exception ex) { Console.Error.WriteLine(ex); Environment.ExitCode = 1; }
+    return;
+}
+
 var summary = SteamScanner.ScanFullWorkshopState();
 Console.WriteLine($"Scanned {summary.Items.Count} wallpapers across {summary.Accounts.Count} Steam accounts.");
 
